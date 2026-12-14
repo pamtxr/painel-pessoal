@@ -329,6 +329,15 @@ a.voltar { text-decoration: none; }
 .lembrete { display: flex; flex-direction: column; gap: 8px; }
 .trecho { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+.caixa { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.caixa input { width: 100%; border-radius: 999px; background: var(--surface); padding-left: 18px; }
+.caixa + .bento { margin-top: 14px; }
+.caixa .previa { min-height: 32px; }
+.tarefa .check { width: 30px; height: 30px; }
+.tarefa .check svg { width: 16px; height: 16px; }
+.tarefa .list-main strong { white-space: normal; }
+.ficou-acoes { display: flex; gap: 6px; padding: 0 14px 12px 58px; }
+
 /* ---------- Folha (dialog) ---------- */
 dialog.sheet { border: 0; padding: 0; margin: auto auto 0; width: 100%; max-width: 540px; max-height: 92dvh; border-radius: 26px 26px 0 0; background: var(--surface); color: var(--text); animation: up .22s cubic-bezier(.2, .8, .3, 1); }
 dialog.sheet::backdrop { background: rgba(20, 21, 17, .5); animation: fade .2s; }

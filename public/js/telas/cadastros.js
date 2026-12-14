@@ -24,6 +24,12 @@ const LISTAS = {
     exemplo: "Ex.: Freela, Venda",
     usos: [["incomes", "kind"]],
   },
+  tarefas: {
+    list: "task_category", aba: "Tarefas", novo: "Nova categoria", nome: "categoria", iconePadrao: "marcador",
+    ajuda: "Categorias das tarefas do Meu dia.",
+    exemplo: "Ex.: Carro, Pets",
+    usos: [["tasks", "category"]],
+  },
   compromissos: {
     list: "event_kind", aba: "Calendário", novo: "Novo tipo", nome: "tipo", iconePadrao: "marcador",
     ajuda: "Tipos de compromisso do calendário. Os que usam o ícone de bolo são tratados como aniversário.",

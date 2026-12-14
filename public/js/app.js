@@ -3,6 +3,7 @@ import { generateSubscriptions, initDb } from "./db.js";
 import { today } from "./datas.js";
 import { app, confirmar, esc, toast } from "./ui.js";
 import inicio from "./telas/inicio.js";
+import meudia from "./telas/meudia.js";
 import financas from "./telas/financas.js";
 import habitos from "./telas/habitos.js";
 import pesquisar from "./telas/pesquisar.js";
@@ -10,7 +11,7 @@ import cadastros from "./telas/cadastros.js";
 import calendario from "./telas/calendario.js";
 import { icone } from "./icones.js";
 
-const TELAS = { inicio, financas, habitos, calendario, pesquisar, cadastros };
+const TELAS = { inicio, meudia, financas, habitos, calendario, pesquisar, cadastros };
 const view = document.getElementById("view");
 const titleEl = document.getElementById("title");
 const fab = document.getElementById("fab");
@@ -79,7 +80,7 @@ document.addEventListener("submit", async (e) => {
   if (button.disabled) return;
   button.disabled = true;
   try {
-    await current?.submits?.[form.dataset.submit]?.(form);
+    await current?.submits?.[form.dataset.submit]?.(form, e.submitter);
   } catch (err) {
     if (err instanceof AuthError) showLogin(err.message);
     else toast(err.message, "error");

@@ -5,6 +5,7 @@ import { addMonths, daysInMonth, monthOf, today, ymd } from "./datas.js";
 // ---------- Listas editáveis na tela Cadastros ----------
 // Valores iniciais: entram só quando a lista ainda está vazia no banco.
 export const LISTAS = {
+  task_category: [["Casa", "casa"], ["Pessoal", "sorriso"], ["Saúde", "coracao"], ["Social", "conversa"], ["Estudos", "capelo"], ["Hobbies", "paleta"], ["Organização", "cesto"], ["Outros", "marcador"]],
   note_kind: [["Pesquisa", "busca"], ["Livro", "livro"], ["Filme", "filme"], ["Série", "tv"], ["Música", "musica"], ["Podcast", "microfone"], ["Jogo", "controle"], ["Outro", "marcador"]],
   income_kind: [["Salário", "moeda"], ["Pix recebido", "entrada"], ["Reembolso", "repetir"], ["Presente", "presente"], ["Outros", "caixa"]],
   event_kind: [["Aniversário", "bolo"], ["Consulta", "estetoscopio"], ["Terapia", "conversa"], ["Compromisso", "agenda"], ["Outro", "marcador"]],
@@ -32,6 +33,10 @@ export const emojiDe = (list, label, padrao = "marcador") => opcoes(list).find((
 export const categorias = () => opcoesAtivas("expense_category");
 
 const TABLES = [
+  // Tarefa e atividade são a mesma coisa: uma atividade nasce feita (spontaneous=1).
+  `CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '', important INTEGER NOT NULL DEFAULT 0, planned_on TEXT NOT NULL DEFAULT '',
+    done_at TEXT NOT NULL DEFAULT '', spontaneous INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS note_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, note_id INTEGER NOT NULL, written_on TEXT NOT NULL, text TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, moved_on TEXT NOT NULL, from_id INTEGER NOT NULL REFERENCES wallets(id),
     to_id INTEGER NOT NULL REFERENCES wallets(id), amount REAL NOT NULL CHECK(amount > 0), note TEXT NOT NULL DEFAULT '')`,

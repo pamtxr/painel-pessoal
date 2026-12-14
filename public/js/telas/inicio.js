@@ -1,12 +1,15 @@
 import { batch } from "../api.js";
 import { carregarEventos, ocorrencias } from "../agenda.js";
-import { loadFinance, money } from "../db.js";
-import { addDays, MESES, nomeMes, today } from "../datas.js";
+import { loadFinance } from "../db.js";
+import { addDays, MESES, today } from "../datas.js";
 import { icone } from "../icones.js";
 import { desafiosAtuais } from "../analise.js";
 import { cartaoDesafio } from "./fin_desafios.js";
 import { carregarHabitos, doDia, frasesDoMes } from "../habitos_calc.js";
-import { capturaRapida, relembrar, salvarRapida } from "./pesquisar.js";
+import { relembrar, salvarRapida } from "./pesquisar.js";
+import {
+  acoesTarefa, caixa, carregarTarefas, feitasEm, ficaram, linhaTarefa, paraHoje, pendencias, previa, salvarCaixa, usarTarefas,
+} from "./meudia.js";
 import { app, esc } from "../ui.js";
 import { acoesEvento, formEvento, itemEvento, maiuscula, usarEventos } from "./calendario.js";
 
@@ -23,26 +26,35 @@ export default {
 
   async render() {
     const hoje = today();
-    const [fin, eventos, habitos, [counts, antigas]] = await Promise.all([
+    const [fin, eventos, habitos, tarefas, [counts, antigas]] = await Promise.all([
       loadFinance(),
       carregarEventos(),
       carregarHabitos(),
+      carregarTarefas(),
       batch([["SELECT COUNT(*) AS pendentes FROM notes WHERE done=0"],
         ["SELECT e.note_id,e.written_on,e.text,n.title FROM note_entries e JOIN notes n ON n.id=e.note_id WHERE e.written_on<=? ORDER BY e.id", [addDays(hoje, -7)]]]),
     ]);
     usarEventos(eventos);
+    usarTarefas(tarefas);
     const c = counts[0];
     const dia = doDia(habitos, hoje);
     const frases = frasesDoMes(habitos, hoje.slice(0, 7));
-    const doMes = fin.entries.filter((e) => e.month === fin.mes).reduce((s, e) => s + e.amount, 0);
     const deHoje = ocorrencias(eventos, hoje, hoje);
     // Só a próxima data de cada compromisso, para uma terapia semanal não ocupar a lista inteira.
     const depois = ocorrencias(eventos, addDays(hoje, 1), addDays(hoje, 366))
       .filter((o, i, todas) => todas.findIndex((x) => x.ev.id === o.ev.id) === i).slice(0, 4);
+    const agenda = [...ficaram(tarefas), ...paraHoje(tarefas)];
+    const feitas = feitasEm(tarefas, hoje).length;
+    const resumo = [
+      `${paraHoje(tarefas).length} para hoje`,
+      ficaram(tarefas).length && `${ficaram(tarefas).length} de antes`,
+      `${pendencias(tarefas).length} pendência${pendencias(tarefas).length === 1 ? "" : "s"}`,
+      feitas && `${feitas} feita${feitas > 1 ? "s" : ""} hoje`,
+    ].filter(Boolean).join(" · ");
     const semana = new Date().toLocaleDateString("pt-BR", { weekday: "long" });
 
     return `
-      ${capturaRapida()}
+      ${caixa({ pesquisar: true })}
       <div class="bento">
         <section class="tile today-tile">
           <div class="today-date">
@@ -51,6 +63,12 @@ export default {
           </div>
           ${deHoje.length ? `<div class="plain-list">${deHoje.map((o) => itemEvento(o)).join("")}</div>`
             : `<p class="muted">${saudacao()}. Não há nada marcado para hoje.</p>`}
+        </section>
+
+        <section class="tile wide">
+          <div class="spread"><span class="tile-label">Meu dia</span><a href="#/meudia" class="btn small ghost">Ver tudo</a></div>
+          ${agenda.length ? `<div class="plain-list">${agenda.slice(0, 3).map((t) => linhaTarefa(t)).join("")}</div>` : ""}
+          <span class="tile-sub">${resumo}</span>
         </section>
 
         <a class="tile" href="#/habitos">
@@ -66,15 +84,6 @@ export default {
 
         ${frases.length ? `<a class="tile wide resumo-habitos" href="#/habitos/mes"><span class="tile-label">Seu mês em hábitos</span><span>${esc(frases.join(" "))}</span></a>` : ""}
 
-        <a class="tile wide money-tile" href="#/financas">
-          <span class="tile-label">Patrimônio</span>
-          <strong class="tile-big">${money(fin.nasContas + fin.nasCaixinhas)}</strong>
-          <div class="money-row">
-            <span><small>Gastos de ${nomeMes(fin.mes).split(" ")[0]}</small>${money(doMes)}</span>
-            <span><small>Faturas em aberto</small>${money(fin.faturasAbertas)}</span>
-          </div>
-        </a>
-
         ${desafiosAtuais(fin).filter((s) => s.status !== "futuro").map((s) =>
           `<a class="wide-link" href="#/financas/desafios">${cartaoDesafio(fin, s, { compacto: true })}</a>`).join("")}
 
@@ -89,11 +98,18 @@ export default {
       </div>`;
   },
 
+  inputs: { previa },
+
   submits: {
-    async rapida(form) {
-      if (await salvarRapida(form)) await app.refresh();
+    async caixa(form, botao) {
+      if (botao?.value !== "pesquisar") {
+        if (await salvarCaixa(form, botao)) await app.refresh();
+      } else if (await salvarRapida(form)) {
+        form.querySelector(".previa").hidden = true;
+        await app.refresh();
+      }
     },
   },
 
-  actions: { ...acoesEvento, novoEvento: () => formEvento() },
+  actions: { ...acoesEvento, ...acoesTarefa, novoEvento: () => formEvento() },
 };
