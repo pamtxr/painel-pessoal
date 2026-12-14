@@ -5,17 +5,20 @@ import { addMonths, daysInMonth, monthOf, today, ymd } from "./datas.js";
 // ---------- Listas editáveis na tela Cadastros ----------
 // Valores iniciais: entram só quando a lista ainda está vazia no banco.
 export const LISTAS = {
-  note_kind: [["Pesquisa", "🔎"], ["Livro", "📚"], ["Filme", "🎬"], ["Série", "📺"], ["Música", "🎵"], ["Podcast", "🎙️"], ["Jogo", "🎮"], ["Outro", "📌"]],
-  expense_category: [["Alimentação", "🍽️"], ["Transporte", "🚌"], ["Moradia", "🏠"], ["Saúde", "💊"], ["Lazer", "🎉"], ["Contas", "🧾"],
-    ["Compras", "🛍️"], ["Educação", "📚"], ["Assinaturas", "🔁"], ["Outros", "📦"]],
+  note_kind: [["Pesquisa", "busca"], ["Livro", "livro"], ["Filme", "filme"], ["Série", "tv"], ["Música", "musica"], ["Podcast", "microfone"], ["Jogo", "controle"], ["Outro", "marcador"]],
+  income_kind: [["Salário", "moeda"], ["Pix recebido", "entrada"], ["Reembolso", "repetir"], ["Presente", "presente"], ["Outros", "caixa"]],
+  event_kind: [["Aniversário", "bolo"], ["Consulta", "estetoscopio"], ["Terapia", "conversa"], ["Compromisso", "agenda"], ["Outro", "marcador"]],
+  expense_category: [["Alimentação", "utensilios"], ["Transporte", "onibus"], ["Moradia", "casa"], ["Saúde", "coracao"], ["Lazer", "festa"], ["Contas", "recibo"],
+    ["Compras", "sacola"], ["Educação", "livro"], ["Assinaturas", "repetir"], ["Outros", "caixa"]],
 };
 
-let opcoesCache = { note_kind: [], expense_category: [] };
+const vazio = () => Object.fromEntries(Object.keys(LISTAS).map((k) => [k, []]));
+let opcoesCache = vazio();
 
 /** Reads every list from the database (call again after changing them). */
 export async function carregarOpcoes() {
   const rows = (await batch([["SELECT * FROM options ORDER BY position, id"]]))[0];
-  opcoesCache = { note_kind: [], expense_category: [] };
+  opcoesCache = vazio();
   for (const r of rows) (opcoesCache[r.list] ||= []).push(r);
   return opcoesCache;
 }
@@ -24,10 +27,24 @@ export async function carregarOpcoes() {
 export const opcoes = (list) => opcoesCache[list] || [];
 /** Labels still offered when adding something new. */
 export const opcoesAtivas = (list) => opcoes(list).filter((o) => o.active).map((o) => o.label);
-export const emojiDe = (list, label, padrao = "📌") => opcoes(list).find((o) => o.label === label)?.emoji || padrao;
+/** The "emoji" column holds an icon name (older rows may still hold an emoji; see icones.js). */
+export const emojiDe = (list, label, padrao = "marcador") => opcoes(list).find((o) => o.label === label)?.emoji || padrao;
 export const categorias = () => opcoesAtivas("expense_category");
 
 const TABLES = [
+  `CREATE TABLE IF NOT EXISTS note_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, note_id INTEGER NOT NULL, written_on TEXT NOT NULL, text TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, moved_on TEXT NOT NULL, from_id INTEGER NOT NULL REFERENCES wallets(id),
+    to_id INTEGER NOT NULL REFERENCES wallets(id), amount REAL NOT NULL CHECK(amount > 0), note TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS adjustments (id INTEGER PRIMARY KEY AUTOINCREMENT, wallet_id INTEGER NOT NULL REFERENCES wallets(id),
+    adjusted_on TEXT NOT NULL, amount REAL NOT NULL, note TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS incomes (id INTEGER PRIMARY KEY AUTOINCREMENT, received_on TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL, amount REAL NOT NULL CHECK(amount > 0), wallet_id INTEGER NOT NULL REFERENCES wallets(id))`,
+  `CREATE TABLE IF NOT EXISTS challenges (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, limit_amount REAL NOT NULL CHECK(limit_amount > 0),
+    source TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', month TEXT NOT NULL, repeat INTEGER NOT NULL DEFAULT 0,
+    end_month TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, kind TEXT NOT NULL, starts_on TEXT NOT NULL,
+    at_time TEXT NOT NULL DEFAULT '', repeat TEXT NOT NULL DEFAULT 'none', until_on TEXT NOT NULL DEFAULT '', place TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '', skips TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (date('now','localtime')))`,
   `CREATE TABLE IF NOT EXISTS options (id INTEGER PRIMARY KEY AUTOINCREMENT, list TEXT NOT NULL, label TEXT NOT NULL,
     emoji TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, UNIQUE(list, label))`,
   `CREATE TABLE IF NOT EXISTS wallets (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
@@ -60,13 +77,30 @@ const COLUMNS = {
   expenses: [["wallet_id", "INTEGER REFERENCES wallets(id)"], ["card_id", "INTEGER REFERENCES credit_cards(id)"],
     ["installments", "INTEGER NOT NULL DEFAULT 1"], ["subscription_id", "INTEGER REFERENCES subscriptions(id)"]],
   habits: [["emoji", "TEXT NOT NULL DEFAULT '✅'"], ["freq_type", "TEXT NOT NULL DEFAULT 'day'"], ["freq_count", "INTEGER NOT NULL DEFAULT 1"],
-    ["target", "REAL NOT NULL DEFAULT 1"], ["unit", "TEXT NOT NULL DEFAULT ''"], ["tag", "TEXT NOT NULL DEFAULT ''"]],
-  habit_logs: [["amount", "REAL"]],
+    ["target", "REAL NOT NULL DEFAULT 1"], ["unit", "TEXT NOT NULL DEFAULT ''"], ["tag", "TEXT NOT NULL DEFAULT ''"],
+    // arquivado desde quando, e intervalos em que já esteve arquivado (para não contar contra você)
+    ["archived_on", "TEXT NOT NULL DEFAULT ''"], ["pauses", "TEXT NOT NULL DEFAULT ''"]],
+  habit_logs: [["amount", "REAL"], ["note", "TEXT NOT NULL DEFAULT ''"]],
+  savings_boxes: [["initial_balance", "REAL NOT NULL DEFAULT 0"], ["goal_date", "TEXT NOT NULL DEFAULT ''"]],
+  // conta de onde saiu / para onde voltou cada movimentação, para a troca de conta não reescrever o passado
+  box_entries: [["wallet_id", "INTEGER"]],
+  // desconto: parte da fatura que foi dada como quitada sem sair dinheiro (desconto, estorno)
+  card_payments: [["discount", "REAL NOT NULL DEFAULT 0"]],
+  // period 'month' ou 'year' (cobrada no mês `month`); launched_until evita recriar cobranças que você apagou
+  subscriptions: [["period", "TEXT NOT NULL DEFAULT 'month'"], ["month", "INTEGER NOT NULL DEFAULT 0"], ["launched_until", "TEXT NOT NULL DEFAULT ''"]],
+  incomes: [["challenge_id", "INTEGER"], ["challenge_month", "TEXT NOT NULL DEFAULT ''"]],
   notes: [["kind", "TEXT NOT NULL DEFAULT 'Pesquisa'"], ["who", "TEXT NOT NULL DEFAULT ''"], ["observation", "TEXT NOT NULL DEFAULT ''"],
-    ["rating", "INTEGER"], ["done_on", "TEXT NOT NULL DEFAULT ''"]],
+    ["rating", "INTEGER"], ["done_on", "TEXT NOT NULL DEFAULT ''"],
+    ["started", "INTEGER NOT NULL DEFAULT 0"], ["parent_id", "INTEGER"]],
 };
 
-export async function initDb() {
+// Duas telas abertas ao mesmo tempo podem tentar criar a mesma coluna; a segunda tentativa já a encontra.
+export const initDb = () => prepararBanco().catch((e) => {
+  if (/duplicate column/i.test(e.message)) return prepararBanco();
+  throw e;
+});
+
+async function prepararBanco() {
   const tables = Object.keys(COLUMNS);
   const results = await batch([...TABLES.map((sql) => [sql]), ...tables.map((t) => [`PRAGMA table_info(${t})`])]);
   const alters = [];
@@ -80,7 +114,14 @@ export async function initDb() {
      WHERE NOT EXISTS (SELECT 1 FROM options WHERE list=?)`,
     [...itens.flatMap(([label, emoji], i) => [list, label, emoji, i]), list],
   ]);
-  await batch([...alters, ...seeds]);
+  const antigas = ["UPDATE box_entries SET wallet_id=(SELECT wallet_id FROM savings_boxes WHERE id=box_entries.box_id) WHERE wallet_id IS NULL",
+    // hábitos arquivados antes de existir a data: considera o dia seguinte ao último feito
+    `UPDATE habits SET archived_on=COALESCE((SELECT date(MAX(logged_on),'+1 day') FROM habit_logs WHERE habit_id=habits.id AND done=1), substr(created_at,1,10))
+      WHERE active=0 AND archived_on=''`,
+    // a antiga "observação" vira a primeira anotação do item (na mesma transação, para não duplicar)
+    `INSERT INTO note_entries(note_id,written_on,text) SELECT id, COALESCE(NULLIF(done_on,''),substr(created_at,1,10)), observation FROM notes WHERE observation<>''`,
+    "UPDATE notes SET observation='' WHERE observation<>''"];
+  await batch([...alters, ...antigas.map((sql) => [sql]), ...seeds]);
   await carregarOpcoes();
 }
 
@@ -93,6 +134,7 @@ export const round2 = (v) => Math.round(v * 100) / 100;
 export function parseValor(text) {
   let s = String(text ?? "").trim().replace(/^R\$\s*/, "").replace(/\s/g, "");
   if (s.includes(",")) s = s.replace(/\./g, "").replace(",", ".");
+  else if (/^-?[1-9]\d{0,2}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, ""); // "12.000" é doze mil
   return s === "" ? NaN : Number(s);
 }
 
@@ -120,14 +162,18 @@ export function invoiceDates(refMonth, closingDay, dueDay) {
 // Compra no cartão só sai da conta quando a fatura é paga.
 const SQL_WALLETS = `SELECT w.id,w.name,w.kind,w.initial_balance,
   w.initial_balance
+  + COALESCE((SELECT SUM(amount) FROM incomes WHERE wallet_id=w.id),0)
+  + COALESCE((SELECT SUM(amount) FROM transfers WHERE to_id=w.id),0)
+  - COALESCE((SELECT SUM(amount) FROM transfers WHERE from_id=w.id),0)
+  + COALESCE((SELECT SUM(amount) FROM adjustments WHERE wallet_id=w.id),0)
   - COALESCE((SELECT SUM(amount) FROM expenses WHERE wallet_id=w.id),0)
   - COALESCE((SELECT SUM(amount) FROM card_payments WHERE wallet_id=w.id),0)
   - COALESCE((SELECT SUM(CASE be.kind WHEN 'deposit' THEN be.amount WHEN 'withdraw' THEN -be.amount ELSE 0 END)
-      FROM box_entries be JOIN savings_boxes b ON b.id=be.box_id WHERE b.wallet_id=w.id),0) AS current_balance
+      FROM box_entries be JOIN savings_boxes b ON b.id=be.box_id WHERE COALESCE(be.wallet_id,b.wallet_id)=w.id),0) AS current_balance
   FROM wallets w WHERE w.active=1 ORDER BY w.id`;
 
-const SQL_BOXES = `SELECT b.id,b.name,b.goal,b.wallet_id,w.name AS wallet_name,
-  COALESCE(SUM(CASE e.kind WHEN 'withdraw' THEN -e.amount ELSE e.amount END),0) AS balance,
+const SQL_BOXES = `SELECT b.id,b.name,b.goal,b.goal_date,b.initial_balance,b.wallet_id,w.name AS wallet_name,
+  b.initial_balance + COALESCE(SUM(CASE e.kind WHEN 'withdraw' THEN -e.amount ELSE e.amount END),0) AS balance,
   COALESCE(SUM(CASE WHEN e.kind='yield' THEN e.amount END),0) AS total_yield,
   COALESCE(SUM(CASE WHEN e.kind='yield' AND substr(e.entry_on,1,7)=? THEN e.amount END),0) AS month_yield
   FROM savings_boxes b JOIN wallets w ON w.id=b.wallet_id LEFT JOIN box_entries e ON e.box_id=b.id
@@ -144,18 +190,22 @@ export function expenseEntries(rows) {
     const total = r.installments || 1;
     splitInstallments(r.amount, total).forEach((part, k) => {
       const when = addMonths(r.spent_on, k);
+      const fatura = r.card_id ? invoiceMonth(r.spent_on, r.closing_day, k) : null;
       entries.push({
-        expense_id: r.id, purchase_date: r.spent_on, date: when, month: monthOf(when),
+        expense_id: r.id, purchase_date: r.spent_on, date: when, month: fatura || monthOf(when), k,
         description: r.description, category: r.category, amount: part, note: r.note || "",
         source: r.card_name || r.wallet_name || "Sem conta", wallet_id: r.wallet_id, card_id: r.card_id,
         installment: total > 1 ? `${k + 1}/${total}` : "", purchase_total: r.amount, installments: total,
         subscription_id: r.subscription_id,
-        invoice_month: r.card_id ? invoiceMonth(r.spent_on, r.closing_day, k) : null,
+        invoice_month: fatura,
       });
     });
   }
   return entries.sort((a, b) => (a.date === b.date ? b.expense_id - a.expense_id : a.date < b.date ? 1 : -1));
 }
+
+/** What is still owed on an invoice (0 when the payment plus discount covers it). */
+export const emAberto = (inv) => Math.max(round2(inv.total - (inv.paid ? inv.paid.amount + inv.paid.discount : 0)), 0);
 
 /** {ref_month: {total, items, paid (payment or null), closing, due}} for one card. */
 export function cardInvoices(card, entries, payments) {
@@ -167,6 +217,7 @@ export function cardInvoices(card, entries, payments) {
     inv.total = round2(inv.total + e.amount);
     inv.items.push(e);
   }
+  for (const month of Object.keys(paid)) invoices[month] ??= { total: 0, items: [] };
   for (const [month, inv] of Object.entries(invoices)) {
     inv.paid = paid[month] || null;
     Object.assign(inv, invoiceDates(month, card.closing_day, card.due_day));
@@ -177,20 +228,21 @@ export function cardInvoices(card, entries, payments) {
 /** Loads everything the finance screens need in one trip to the database. */
 export async function loadFinance() {
   const mes = monthOf(today());
-  const [wallets, boxes, expenses, cards, payments, subs] = await batch([
+  const [wallets, boxes, expenses, cards, payments, subs, incomes, challenges] = await batch([
     [SQL_WALLETS], [SQL_BOXES, [mes]], [SQL_EXPENSES],
     ["SELECT * FROM credit_cards WHERE active=1 ORDER BY id"], ["SELECT * FROM card_payments"],
     ["SELECT * FROM subscriptions ORDER BY active DESC,id"],
+    ["SELECT * FROM incomes ORDER BY received_on DESC,id DESC"], ["SELECT * FROM challenges ORDER BY id"],
   ]);
   const entries = expenseEntries(expenses);
   const usage = cards.map((card) => {
     const invoices = cardInvoices(card, entries, payments);
-    const used = Object.values(invoices).reduce((s, inv) => s + Math.max(inv.total - (inv.paid ? inv.paid.amount : 0), 0), 0);
+    const used = Object.values(invoices).reduce((s, inv) => s + emAberto(inv), 0);
     return { card, invoices, used: round2(used) };
   });
   const sum = (list, key) => list.reduce((s, x) => s + (x[key] || 0), 0);
   return {
-    mes, wallets, boxes, entries, cards, usage, subs,
+    mes, wallets, boxes, entries, cards, usage, subs, incomes, challenges,
     nasContas: sum(wallets, "current_balance"),
     nasCaixinhas: sum(boxes, "balance"),
     faturasAbertas: sum(usage, "used"),
@@ -200,13 +252,32 @@ export async function loadFinance() {
 /** Ways to pay: {"conta:1": {label, wallet_id, card_id}, "cartao:2": {...}}. */
 export function meiosPagamento(wallets, cards) {
   const meios = {};
-  for (const w of wallets) meios[`conta:${w.id}`] = { label: `🏦 ${w.name}`, wallet_id: w.id, card_id: null };
-  for (const c of cards) meios[`cartao:${c.id}`] = { label: `💳 ${c.name}`, wallet_id: null, card_id: c.id };
+  for (const w of wallets) meios[`conta:${w.id}`] = { icone: w.kind === "Dinheiro em mãos" ? "nota" : "banco", label: w.name, wallet_id: w.id, card_id: null };
+  for (const c of cards) meios[`cartao:${c.id}`] = { icone: "cartao", label: c.name, wallet_id: null, card_id: c.id };
   return meios;
 }
 export const chaveMeio = (walletId, cardId) => (cardId ? `cartao:${cardId}` : `conta:${walletId}`);
 
-/** Creates each active subscription's monthly expense up to today. Safe to run again. */
+/** Charge date of a subscription in month `ym`, or null if it isn't charged that month. */
+export function cobrancaNoMes(sub, ym) {
+  const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
+  if (sub.period === "year" && sub.month !== m) return null;
+  return ymd(y, m, Math.min(sub.day, daysInMonth(y, m)));
+}
+
+/** What a subscription costs per month (yearly ones are spread over 12). */
+export const porMes = (sub) => (sub.period === "year" ? sub.amount / 12 : sub.amount);
+
+/** Next charge not yet recorded in the expenses. */
+export function proximaCobranca(sub, hoje = today()) {
+  for (let i = 0; i <= 25; i++) {
+    const data = cobrancaNoMes(sub, monthOf(addMonths(`${monthOf(hoje)}-01`, i)));
+    if (data && data >= hoje && data >= sub.start_on && monthOf(data) > sub.launched_until) return data;
+  }
+  return null;
+}
+
+/** Records each active subscription's charges up to today, once. Safe to run again. */
 export async function generateSubscriptions() {
   const limit = today();
   const [subs, existing] = await batch([
@@ -214,18 +285,21 @@ export async function generateSubscriptions() {
     ["SELECT subscription_id,spent_on FROM expenses WHERE subscription_id IS NOT NULL"],
   ]);
   const have = new Set(existing.map((r) => `${r.subscription_id}|${monthOf(r.spent_on)}`));
-  const inserts = [];
+  const inserts = [], marks = [];
   for (const sub of subs) {
-    let month = sub.start_on.slice(0, 8) + "01";
-    while (month <= limit) {
-      const y = Number(month.slice(0, 4)), m = Number(month.slice(5, 7));
-      const charge = ymd(y, m, Math.min(sub.day, daysInMonth(y, m)));
-      if (sub.start_on <= charge && charge <= limit && !have.has(`${sub.id}|${monthOf(charge)}`)) {
-        inserts.push(["INSERT INTO expenses(spent_on,description,category,amount,note,wallet_id,card_id,installments,subscription_id) VALUES(?,?,?,?,?,?,?,?,?)",
-          [charge, sub.name, sub.category, sub.amount, "Assinatura", sub.wallet_id, sub.card_id, 1, sub.id]]);
-      }
-      month = addMonths(month, 1);
+    let last = "";
+    for (let month = sub.start_on.slice(0, 8) + "01"; month <= limit; month = addMonths(month, 1)) {
+      const charge = cobrancaNoMes(sub, monthOf(month));
+      if (!charge || charge < sub.start_on || charge > limit || monthOf(charge) <= sub.launched_until) continue;
+      last = monthOf(charge);
+      if (have.has(`${sub.id}|${last}`)) continue;
+      // as condições repetem a checagem dentro da transação, caso duas telas abram juntas
+      inserts.push([`INSERT INTO expenses(spent_on,description,category,amount,note,wallet_id,card_id,installments,subscription_id)
+        SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM subscriptions WHERE id=? AND launched_until<?)
+        AND NOT EXISTS(SELECT 1 FROM expenses WHERE subscription_id=? AND substr(spent_on,1,7)=?)`,
+        [charge, sub.name, sub.category, sub.amount, "Assinatura", sub.wallet_id, sub.card_id, 1, sub.id, sub.id, last, sub.id, last]]);
     }
+    if (last) marks.push(["UPDATE subscriptions SET launched_until=? WHERE id=?", [last, sub.id]]);
   }
-  if (inserts.length) await batch(inserts);
+  if (inserts.length || marks.length) await batch([...inserts, ...marks]);
 }

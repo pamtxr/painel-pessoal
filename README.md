@@ -31,7 +31,9 @@ Depois disso, cada `git push` na branch `main` publica a nova versão sozinho.
 ## Testar no computador
 
 ```
-python servidor_local.py              # usa painel.db, sem senha → http://localhost:8000
+python copiar_turso.py --substituir   # opcional: traz uma cópia dos dados reais para local.db
+python servidor_local.py              # sem senha → http://localhost:8000
 ```
 
-Para não mexer nos dados de verdade, teste com uma cópia: `python servidor_local.py copia.db`.
+O que você cadastrar no localhost fica só no `local.db`; não vai para o Turso nem para o site publicado.
+Para parar o servidor, aperte Ctrl+C.

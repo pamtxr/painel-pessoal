@@ -1,4 +1,5 @@
 // Peças de interface reaproveitadas pelas telas.
+import { icone } from "./icones.js";
 
 /** Filled in by app.js: re-renders the current screen keeping the scroll position. */
 export const app = { refresh: async () => {} };
@@ -19,7 +20,7 @@ export function toast(message, kind = "") {
   el.textContent = message;
   document.body.append(el);
   requestAnimationFrame(() => el.classList.add("show"));
-  setTimeout(() => { el.classList.remove("show"); setTimeout(() => el.remove(), 300); }, kind === "error" ? 4500 : 2200);
+  setTimeout(() => { el.classList.remove("show"); setTimeout(() => el.remove(), 300); }, kind === "error" ? 4500 : Math.min(2000 + message.length * 35, 6000));
 }
 
 // ---------- Folha (formulário que sobe de baixo) ----------
@@ -32,7 +33,7 @@ export function openSheet({ title, body, submit = "Salvar", onSubmit, actions = 
   const dlg = document.createElement("dialog");
   dlg.className = "sheet";
   dlg.innerHTML = `<form novalidate>
-    <header class="sheet-head"><h2>${esc(title)}</h2><button type="button" class="icon-btn" data-close aria-label="Fechar">✕</button></header>
+    <header class="sheet-head"><h2>${esc(title)}</h2><button type="button" class="icon-btn" data-close aria-label="Fechar">${icone("fechar")}</button></header>
     <div class="sheet-body">${body}</div>
     <p class="form-error" role="alert" hidden></p>
     ${onSubmit ? `<footer class="sheet-foot"><button class="btn primary block" type="submit">${esc(submit)}</button></footer>` : ""}
@@ -107,12 +108,17 @@ export const valorInput = ({ name, label, value, hint, ...rest }) =>
 export const textarea = ({ name, label, value = "", hint, ...rest }) =>
   field(label, `<textarea name="${name}" rows="3"${attrs(rest)}>${esc(value)}</textarea>`, hint);
 
-/** options: [[value, label], ...] or plain strings. */
-export const select = ({ name, label, options, value, hint, ...rest }) =>
-  field(label, `<select name="${name}"${attrs(rest)}>${options.map((o) => {
-    const [v, l] = Array.isArray(o) ? o : [o, o];
-    return `<option value="${esc(v)}"${String(v) === String(value) ? " selected" : ""}>${esc(l)}</option>`;
-  }).join("")}</select>`, hint);
+/** options: [[value, label, group?], ...] or plain strings. */
+export const select = ({ name, label, options, value, hint, ...rest }) => {
+  let grupo = "";
+  const html = options.map((o) => {
+    const [v, l, g = ""] = Array.isArray(o) ? o : [o, o];
+    const abre = g === grupo ? "" : `${grupo ? "</optgroup>" : ""}${g ? `<optgroup label="${esc(g)}">` : ""}`;
+    grupo = g;
+    return `${abre}<option value="${esc(v)}"${String(v) === String(value) ? " selected" : ""}>${esc(l)}</option>`;
+  }).join("");
+  return field(label, `<select name="${name}"${attrs(rest)}>${html}${grupo ? "</optgroup>" : ""}</select>`, hint);
+};
 
 /** Text input that suggests options but also accepts new ones. */
 export const comboInput = ({ name, label, value = "", options, hint, ...rest }) => {
@@ -131,7 +137,7 @@ export const progress = (frac, text = "") =>
   `<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(Math.min(Math.max(frac, 0), 1) * 100)}">
     <div class="progress-track"><i style="width:${(Math.min(Math.max(frac, 0), 1) * 100).toFixed(1)}%"></i></div>${text ? `<span>${esc(text)}</span>` : ""}</div>`;
 
-export const empty = (icon, text, button = "") => `<div class="empty"><div class="empty-icon">${icon}</div><p>${esc(text)}</p>${button}</div>`;
+export const empty = (icon, text, button = "") => `<div class="empty">${icone(icon)}<p>${esc(text)}</p>${button}</div>`;
 
 /** Sub-navigation chips. items: [[key, label]]. Each links to `${base}/${key}`. */
 export const segTabs = (base, items, active) =>

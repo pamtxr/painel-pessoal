@@ -1,6 +1,6 @@
 """Roda o app no computador, sem Netlify, usando um arquivo SQLite local.
 
-    python servidor_local.py                  -> usa painel.db, sem senha, em http://localhost:8000
+    python servidor_local.py                  -> usa local.db (ou painel.db), sem senha, em http://localhost:8000
     python servidor_local.py outro.db 8080    -> outro arquivo / outra porta
     PAINEL_SENHA=minhasenha python servidor_local.py   -> exige senha, como no Netlify
 
@@ -15,7 +15,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PUBLIC = Path(__file__).with_name("public")
-DB = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).with_name("painel.db")
+DB = Path(sys.argv[1]) if len(sys.argv) > 1 else next(p for p in (Path(__file__).with_name("local.db"), Path(__file__).with_name("painel.db")) if p.exists() or p.name == "painel.db")
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8000
 SENHA = os.environ.get("PAINEL_SENHA", "")
 

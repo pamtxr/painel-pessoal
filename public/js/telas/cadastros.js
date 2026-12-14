@@ -1,23 +1,37 @@
 // Listas que você mesma mantém: tipos de "Quero pesquisar" e categorias de gastos.
 import { batch, query } from "../api.js";
 import { carregarOpcoes, opcoes } from "../db.js";
+import { icone, ICONES, nomeIcone, seletorIcone } from "../icones.js";
 import { app, badge, confirmar, empty, esc, input, openSheet, segTabs, toast } from "../ui.js";
 
 const LISTAS = {
   pesquisa: {
-    list: "note_kind", aba: "Tipos de pesquisa", novo: "Novo tipo", nome: "tipo", emojiPadrao: "📌",
+    list: "note_kind", aba: "Pesquisa", novo: "Novo tipo", nome: "tipo", iconePadrao: "marcador",
     ajuda: "Aparecem em Quero pesquisar: livro, filme, curso, restaurante…",
     exemplo: "Ex.: Curso, Restaurante, Viagem",
     // [tabela, coluna] onde o nome fica gravado; renomear atualiza tudo.
     usos: [["notes", "kind"]],
   },
   categorias: {
-    list: "expense_category", aba: "Categorias de gastos", novo: "Nova categoria", nome: "categoria", emojiPadrao: "📦",
+    list: "expense_category", aba: "Gastos", novo: "Nova categoria", nome: "categoria", iconePadrao: "caixa",
     ajuda: "Aparecem ao lançar gastos e assinaturas, e no resumo do mês.",
     exemplo: "Ex.: Pets, Beleza, Presentes",
     usos: [["expenses", "category"], ["subscriptions", "category"]],
   },
+  entradas: {
+    list: "income_kind", aba: "Entradas", novo: "Novo tipo", nome: "tipo", iconePadrao: "entrada",
+    ajuda: "Tipos de dinheiro que entra: salário, reembolso, Pix recebido, renda extra…",
+    exemplo: "Ex.: Freela, Venda",
+    usos: [["incomes", "kind"]],
+  },
+  compromissos: {
+    list: "event_kind", aba: "Calendário", novo: "Novo tipo", nome: "tipo", iconePadrao: "marcador",
+    ajuda: "Tipos de compromisso do calendário. Os que usam o ícone de bolo são tratados como aniversário.",
+    exemplo: "Ex.: Exame, Viagem, Reunião",
+    usos: [["events", "kind"]],
+  },
 };
+const ICONES_LISTA = Object.keys(ICONES).filter((n) => !["esquerda", "direita", "cima", "baixo", "fechar", "menos", "mais", "check", "sair", "voltar", "pausa", "tocar", "ajustes"].includes(n));
 
 let atual = LISTAS.pesquisa;
 let contagem = {};
@@ -36,10 +50,8 @@ function form(item = null) {
     title: item ? `Editar ${cfg.nome}` : cfg.novo,
     submit: item ? "Salvar alterações" : "Adicionar",
     body: `
-      <div class="grid2" style="grid-template-columns:90px 1fr">
-        ${input({ name: "emoji", label: "Emoji", value: item?.emoji || "", placeholder: cfg.emojiPadrao, maxlength: 8, autocomplete: "off", style: "text-align:center;font-size:1.3rem" })}
-        ${input({ name: "nome", label: "Nome", value: item?.label, placeholder: cfg.exemplo, autofocus: !item })}
-      </div>
+      ${input({ name: "nome", label: "Nome", value: item?.label, placeholder: cfg.exemplo, autofocus: !item })}
+      ${seletorIcone(ICONES_LISTA, nomeIcone(item?.emoji, cfg.iconePadrao))}
       ${item && usos ? `<p class="hint">Usado em ${usos} registro(s). Ao renomear, todos eles passam a usar o novo nome.</p>` : ""}
       ${item ? `<div class="sheet-section row-gap">
         ${item.active ? `<button type="button" class="btn" data-sheet-act="arquivar">Arquivar</button>` : `<button type="button" class="btn" data-sheet-act="reativar">Reativar</button>`}
@@ -63,7 +75,7 @@ function form(item = null) {
     },
     async onSubmit(d) {
       const nome = d.nome.trim().replace(/\s+/g, " ");
-      const emoji = d.emoji.trim() || cfg.emojiPadrao;
+      const emoji = d.icone || cfg.iconePadrao;
       if (!nome) return "Digite o nome.";
       const repetido = opcoes(cfg.list).find((o) => o.label.toLowerCase() === nome.toLowerCase() && o.id !== item?.id);
       if (repetido) return `Já existe "${repetido.label}"${repetido.active ? "" : " (arquivado; reative em vez de criar de novo)"}.`;
@@ -76,7 +88,7 @@ function form(item = null) {
         await query("INSERT INTO options(list,label,emoji,position) VALUES(?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM options WHERE list=?))",
           [cfg.list, nome, emoji, cfg.list]);
       }
-      toast(item ? "Salvo ✓" : "Adicionado ✓");
+      toast(item ? "Salvo" : "Adicionado");
     },
   });
 }
@@ -104,18 +116,18 @@ export default {
     const itens = opcoes(atual.list);
     const lista = itens.length ? `<div class="list">${itens.map((o, i) => `
       <div class="list-item"${o.active ? "" : ' style="opacity:.6"'}>
-        <button class="list-icon" style="border:0;cursor:pointer;font-size:1.2rem" data-act="editar" data-id="${o.id}" aria-label="Editar ${esc(o.label)}">${esc(o.emoji || atual.emojiPadrao)}</button>
-        <button class="list-main" style="border:0;background:none;padding:0;text-align:left;cursor:pointer;font:inherit;color:inherit" data-act="editar" data-id="${o.id}">
+        <span class="list-icon">${icone(o.emoji, "", atual.iconePadrao)}</span>
+        <button class="list-main plain-btn" data-act="editar" data-id="${o.id}">
           <strong>${esc(o.label)} ${o.active ? "" : badge("arquivado")}</strong>
           <small>${contagem[o.label] ? `${contagem[o.label]} registro(s)` : "sem uso"}</small></button>
-        <button class="icon-btn" data-act="subir" data-id="${o.id}" aria-label="Subir ${esc(o.label)}"${i === 0 ? " disabled" : ""}>▲</button>
-        <button class="icon-btn" data-act="descer" data-id="${o.id}" aria-label="Descer ${esc(o.label)}"${i === itens.length - 1 ? " disabled" : ""}>▼</button>
+        <button class="icon-btn" data-act="subir" data-id="${o.id}" aria-label="Subir ${esc(o.label)}"${i === 0 ? " disabled" : ""}>${icone("cima")}</button>
+        <button class="icon-btn" data-act="descer" data-id="${o.id}" aria-label="Descer ${esc(o.label)}"${i === itens.length - 1 ? " disabled" : ""}>${icone("baixo")}</button>
       </div>`).join("")}</div>`
-      : empty("🗂️", "Lista vazia.", `<button class="btn primary" data-act="novo">${esc(atual.novo)}</button>`);
+      : empty("caixa", "Lista vazia.", `<button class="btn primary" data-act="novo">${esc(atual.novo)}</button>`);
     return {
       fab: { label: atual.novo, act: "novo" },
       html: `${segTabs("cadastros", Object.entries(LISTAS).map(([k, c]) => [k, c.aba]), chave)}
-        <p class="muted small">${esc(atual.ajuda)} Toque num item para renomear, trocar o emoji, arquivar ou excluir; use ▲▼ para mudar a ordem.</p>
+        <p class="muted small">${esc(atual.ajuda)} Toque num item para editar. As setas mudam a ordem.</p>
         ${lista}`,
     };
   },

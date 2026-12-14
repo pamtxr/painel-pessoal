@@ -1,21 +1,25 @@
 import { batch, query } from "../api.js";
 import {
-  categorias, chaveMeio, emojiDe, opcoes, generateSubscriptions, invoiceDates, invoiceMonth, loadFinance, meiosPagamento, money, parseValor,
+  categorias, chaveMeio, emojiDe, emAberto, opcoes, generateSubscriptions, invoiceDates, invoiceMonth, loadFinance, meiosPagamento, money, parseValor,
+  porMes, proximaCobranca, round2,
 } from "../db.js";
-import { addMonths, dataBR, daysInMonth, diaMes, nomeMes, today, ymd } from "../datas.js";
+import { addMonths, dataBR, daysBetween, diaMes, MESES, nomeMes, today } from "../datas.js";
 import {
   app, badge, confirmar, empty, esc, input, openSheet, progress, row2, sectionTitle, segTabs, select, stat, toast, valorInput,
 } from "../ui.js";
+import { icone } from "../icones.js";
+import { desafiosAtuais, filtrar } from "../analise.js";
+import { acoesAnalise, mudancasAnalise, telaAnalise } from "./fin_analise.js";
+import { acoesDesafios, cartaoDesafio, telaDesafios } from "./fin_desafios.js";
+import { acoesEntradas, telaEntradas } from "./fin_entradas.js";
+import { acoesContas, telaContas } from "./fin_contas.js";
 
 const refresh = () => app.refresh();
 
-const ABAS = [["resumo", "Resumo"], ["gastos", "Gastos"], ["contas", "Contas e caixinhas"], ["cartoes", "Cartões"], ["assinaturas", "Assinaturas"]];
+const ABAS = [["resumo", "Resumo"], ["gastos", "Gastos"], ["entradas", "Entradas"], ["analise", "Análise"], ["desafios", "Desafios"], ["contas", "Contas e caixinhas"], ["cartoes", "Cartões"], ["assinaturas", "Assinaturas"]];
 /** Active categories, plus the one already saved on the item if it was archived. */
 const comAtual = (atual) => (atual && !categorias().includes(atual) ? [...categorias(), atual] : categorias());
-const iconeCategoria = (c) => emojiDe("expense_category", c, "📦");
-const TIPOS_CONTA = ["Conta bancária", "Dinheiro em mãos"];
-const TIPOS_MOV = [["deposit", "Depósito (conta → caixinha)"], ["withdraw", "Resgate (caixinha → conta)"], ["yield", "Rendimento"]];
-const NOME_MOV = { deposit: "Depósito", withdraw: "Resgate", yield: "Rendimento" };
+const iconeCategoria = (c) => emojiDe("expense_category", c, "caixa");
 
 // Filtros que ficam guardados enquanto o app está aberto.
 const state = { mesGastos: null, categoria: "", cartao: null, fatura: {} };
@@ -27,28 +31,32 @@ const nomeOk = (s, what) => (String(s || "").trim() ? null : `Digite o nome ${wh
 
 function monthNav(act, ym, label = nomeMes(ym), { canNext = true } = {}) {
   return `<div class="daynav card tight">
-    <button class="icon-btn" data-act="${act}" data-step="-1" aria-label="Mês anterior">◀</button>
+    <button class="icon-btn" data-act="${act}" data-step="-1" aria-label="Mês anterior">${icone("esquerda")}</button>
     <strong>${esc(label.charAt(0).toUpperCase() + label.slice(1))}</strong>
-    <button class="icon-btn" data-act="${act}" data-step="1" aria-label="Mês seguinte"${canNext ? "" : " disabled"}>▶</button></div>`;
+    <button class="icon-btn" data-act="${act}" data-step="1" aria-label="Mês seguinte"${canNext ? "" : " disabled"}>${icone("direita")}</button></div>`;
 }
 
-function proximaCobranca(dia, hoje) {
-  const y = Number(hoje.slice(0, 4)), m = Number(hoje.slice(5, 7));
-  const este = ymd(y, m, Math.min(dia, daysInMonth(y, m)));
-  if (este >= hoje) return este;
-  const s = addMonths(ymd(y, m, 1), 1);
-  const sy = Number(s.slice(0, 4)), sm = Number(s.slice(5, 7));
-  return ymd(sy, sm, Math.min(dia, daysInMonth(sy, sm)));
-}
+const maiuscula = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // ---------- Formulários ----------
 
-function formGasto(gasto = null) {
+/** "Pago com": tappable options with a card or bank icon (a native <select> can't draw icons). */
+function campoPagamento(meios, atual, extra = null) {
+  const opcao = ([k, m]) => `<label class="pay"><input type="radio" name="meio" value="${esc(k)}"${k === atual ? " checked" : ""}>
+    <span>${icone(m.icone)}<em>${esc(m.label)}</em></span></label>`;
+  const todos = [...Object.entries(meios), ...(extra ? [extra] : [])];
+  const grupo = (titulo, itens) => (itens.length ? `<div class="pay-group"><small>${titulo}</small><div class="pay-grid">${itens.map(opcao).join("")}</div></div>` : "");
+  return `<fieldset class="field"><legend class="field-label">Pago com</legend>
+    ${grupo("Cartão de crédito (entra na fatura)", todos.filter(([, m]) => m.icone === "cartao"))}
+    ${grupo("Débito, Pix ou dinheiro (sai do saldo)", todos.filter(([, m]) => m.icone !== "cartao"))}</fieldset>`;
+}
+
+function formGasto(gasto = null, meioInicial = "") {
   const meios = meiosPagamento(fin.wallets, fin.cards);
   if (!Object.keys(meios).length) return toast("Cadastre uma conta ou um cartão primeiro.", "error");
-  const atual = gasto ? chaveMeio(gasto.wallet_id, gasto.card_id) : Object.keys(meios)[0];
-  const opcoesMeio = Object.entries(meios).map(([k, m]) => [k, m.label]);
-  if (gasto && !meios[atual]) opcoesMeio.push([atual, `${gasto.source} (arquivado)`]);
+  const atual = gasto ? chaveMeio(gasto.wallet_id, gasto.card_id) : meios[meioInicial] ? meioInicial : "";
+  // Sem pré-seleção num gasto novo: é fácil confundir a conta com o cartão do mesmo banco.
+  const arquivado = gasto && !meios[atual] ? [atual, { label: `${gasto.source} (arquivado)`, icone: gasto.card_id ? "cartao" : "banco" }] : null;
   const ehCartao = atual.startsWith("cartao:");
   openSheet({
     title: gasto ? "Editar compra" : "Novo gasto",
@@ -57,7 +65,7 @@ function formGasto(gasto = null) {
       ${input({ name: "descricao", label: "O que você pagou?", value: gasto?.description, placeholder: "Ex.: mercado, almoço, ônibus", autofocus: !gasto, required: true })}
       ${row2(valorInput({ name: "valor", label: "Valor total (R$)", value: gasto?.purchase_total }),
              input({ name: "dia", label: "Data da compra", type: "date", value: gasto?.purchase_date || today() }))}
-      ${select({ name: "meio", label: "Pago com", options: opcoesMeio, value: atual })}
+      ${campoPagamento(meios, atual, arquivado)}
       <div class="parcelas"${ehCartao ? "" : " hidden"}>${input({ name: "parcelas", label: "Parcelas", type: "number", min: 1, max: 48, value: gasto?.installments || 1, inputmode: "numeric",
         hint: "O total é dividido em parcelas iguais, uma por mês, cada uma na fatura certa." })}</div>
       ${select({ name: "categoria", label: "Categoria", options: comAtual(gasto?.category), value: gasto?.category || categorias()[0] })}
@@ -65,8 +73,8 @@ function formGasto(gasto = null) {
       ${gasto ? `<div class="sheet-section">${gasto.installments > 1 ? `<p class="hint">Excluir apaga a compra inteira (${gasto.installments} parcelas, ${money(gasto.purchase_total)}).</p>` : ""}
         <button type="button" class="btn danger-ghost" data-sheet-act="excluir">Excluir compra</button></div>` : ""}`,
     onReady(dlg) {
-      dlg.querySelector("[name=meio]").addEventListener("change", (e) => {
-        dlg.querySelector(".parcelas").hidden = !e.target.value.startsWith("cartao:");
+      dlg.addEventListener("change", (e) => {
+        if (e.target.name === "meio") dlg.querySelector(".parcelas").hidden = !e.target.value.startsWith("cartao:");
       });
     },
     actions: {
@@ -80,93 +88,18 @@ function formGasto(gasto = null) {
       const valor = parseValor(d.valor);
       const meio = meios[d.meio] || { wallet_id: gasto?.wallet_id, card_id: gasto?.card_id };
       const parcelas = meio.card_id ? Math.max(1, Math.min(48, parseInt(d.parcelas, 10) || 1)) : 1;
-      const erro = (!d.descricao.trim() && "Preencha o que você pagou.") || valorOk(valor) || (!d.dia && "Escolha a data.") || (!d.categoria && "Cadastre uma categoria em Cadastros (⚙️ no topo).");
+      const erro = (!d.meio && "Escolha como você pagou: conta ou cartão.") || (!d.descricao.trim() && "Preencha o que você pagou.") || valorOk(valor) || (!d.dia && "Escolha a data.") || (!d.categoria && "Cadastre uma categoria em Cadastros (no topo da tela).");
       if (erro) return erro;
       const args = [d.dia, d.descricao.trim(), d.categoria, valor, d.obs.trim(), meio.wallet_id, meio.card_id, parcelas];
       if (gasto) await query("UPDATE expenses SET spent_on=?,description=?,category=?,amount=?,note=?,wallet_id=?,card_id=?,installments=? WHERE id=?", [...args, gasto.expense_id]);
       else await query("INSERT INTO expenses(spent_on,description,category,amount,note,wallet_id,card_id,installments) VALUES(?,?,?,?,?,?,?,?)", args);
-      toast(gasto ? "Compra atualizada" : "Gasto salvo ✓");
-    },
-  });
-}
-
-function formConta(conta = null) {
-  openSheet({
-    title: conta ? "Editar conta" : "Nova conta",
-    submit: conta ? "Salvar alterações" : "Adicionar conta",
-    body: `
-      ${input({ name: "nome", label: "Nome", value: conta?.name, placeholder: "Ex.: Nubank, Conta salário, Carteira", autofocus: !conta })}
-      ${select({ name: "tipo", label: "Tipo", options: TIPOS_CONTA, value: conta?.kind })}
-      ${valorInput({ name: "saldo", label: "Saldo inicial (R$)", value: conta ? conta.initial_balance : "", hint: "Quanto havia nessa conta quando você começou a registrar os gastos." })}
-      ${conta ? `<div class="sheet-section"><p class="hint">Arquivar esconde a conta. Os gastos dela continuam no histórico.</p>
-        <button type="button" class="btn danger-ghost" data-sheet-act="arquivar">Arquivar conta</button></div>` : ""}`,
-    actions: {
-      async arquivar() {
-        const [{ n }] = await query("SELECT COUNT(*) AS n FROM savings_boxes WHERE wallet_id=? AND active=1", [conta.id]);
-        if (n) return "Essa conta ainda tem caixinhas. Mova ou arquive as caixinhas primeiro.";
-        if (!(await confirmar(`Arquivar a conta ${conta.name}?`, { ok: "Arquivar" }))) return "Nada mudou.";
-        await query("UPDATE wallets SET active=0 WHERE id=?", [conta.id]);
-        toast("Conta arquivada");
-      },
-    },
-    async onSubmit(d) {
-      const saldo = d.saldo.trim() ? parseValor(d.saldo) : 0;
-      const erro = nomeOk(d.nome, "da conta") || (Number.isNaN(saldo) && "Saldo inválido.");
-      if (erro) return erro;
-      if (conta) await query("UPDATE wallets SET name=?,kind=?,initial_balance=? WHERE id=?", [d.nome.trim(), d.tipo, saldo, conta.id]);
-      else await query("INSERT INTO wallets(name,kind,initial_balance) VALUES(?,?,?)", [d.nome.trim(), d.tipo, saldo]);
-      toast("Conta salva ✓");
-    },
-  });
-}
-
-function formCaixinha(caixa = null) {
-  if (!fin.wallets.length) return toast("Crie uma conta antes de adicionar caixinhas.", "error");
-  const contas = fin.wallets.map((w) => [w.id, w.name]);
-  openSheet({
-    title: caixa ? "Editar caixinha" : "Nova caixinha",
-    submit: caixa ? "Salvar alterações" : "Criar caixinha",
-    body: `
-      ${input({ name: "nome", label: "Nome da caixinha", value: caixa?.name, placeholder: "Ex.: Reserva de emergência, Viagem", autofocus: !caixa })}
-      ${select({ name: "conta", label: "Conta", options: contas, value: caixa?.wallet_id })}
-      ${valorInput({ name: "meta", label: "Meta (R$, opcional)", value: caixa?.goal || "" })}
-      ${caixa ? `<div class="sheet-section"><p class="hint">Só dá para arquivar uma caixinha sem saldo.</p>
-        <button type="button" class="btn danger-ghost" data-sheet-act="arquivar">Arquivar caixinha</button></div>` : ""}`,
-    actions: {
-      async arquivar() {
-        if (Math.abs(caixa.balance) > 0.005) return `Essa caixinha ainda tem ${money(caixa.balance)}. Faça um resgate antes.`;
-        await query("UPDATE savings_boxes SET active=0 WHERE id=?", [caixa.id]);
-        toast("Caixinha arquivada");
-      },
-    },
-    async onSubmit(d) {
-      const meta = d.meta.trim() ? parseValor(d.meta) : 0;
-      const erro = nomeOk(d.nome, "da caixinha") || ((Number.isNaN(meta) || meta < 0) && "Meta inválida.");
-      if (erro) return erro;
-      if (caixa) await query("UPDATE savings_boxes SET name=?,wallet_id=?,goal=? WHERE id=?", [d.nome.trim(), Number(d.conta), meta, caixa.id]);
-      else await query("INSERT INTO savings_boxes(name,wallet_id,goal) VALUES(?,?,?)", [d.nome.trim(), Number(d.conta), meta]);
-      toast("Caixinha salva ✓");
-    },
-  });
-}
-
-function formMovimento(caixaId = null) {
-  if (!fin.boxes.length) return toast("Crie uma caixinha primeiro.", "error");
-  openSheet({
-    title: "Movimentar caixinha",
-    submit: "Salvar movimentação",
-    body: `
-      ${select({ name: "caixa", label: "Caixinha", options: fin.boxes.map((b) => [b.id, `${b.name} · ${money(b.balance)}`]), value: caixaId })}
-      ${select({ name: "tipo", label: "Tipo", options: TIPOS_MOV })}
-      ${row2(valorInput({ name: "valor", label: "Valor (R$)", autofocus: true }), input({ name: "dia", label: "Data", type: "date", value: today() }))}
-      ${input({ name: "obs", label: "Observação (opcional)", hint: "Para rendimento, use o valor que o app do banco mostra." })}`,
-    async onSubmit(d) {
-      const valor = parseValor(d.valor);
-      const caixa = fin.boxes.find((b) => b.id === Number(d.caixa));
-      const erro = valorOk(valor) || (d.tipo === "withdraw" && valor > caixa.balance + 0.005 && `Essa caixinha só tem ${money(caixa.balance)}.`);
-      if (erro) return erro;
-      await query("INSERT INTO box_entries(box_id,entry_on,kind,amount,note) VALUES(?,?,?,?,?)", [caixa.id, d.dia || today(), d.tipo, valor, d.obs.trim()]);
-      toast("Movimentação salva ✓");
+      const fechamento = meio.card_id && fin.cards.find((c) => c.id === meio.card_id)?.closing_day;
+      const mes = fechamento ? invoiceMonth(d.dia, fechamento) : d.dia.slice(0, 7);
+      const novo = { month: mes, category: d.categoria, card_id: meio.card_id, wallet_id: meio.wallet_id, amount: valor };
+      const depois = await loadFinance();
+      const aviso = desafiosAtuais(depois).filter((s) => s.mes === mes && filtrar([novo], s.desafio.source, s.desafio.category).length)
+        .map((s) => (s.resta >= 0 ? `Faltam ${money(s.resta)} em "${s.desafio.name}"` : `"${s.desafio.name}" passou ${money(-s.resta)}`));
+      toast([fechamento ? `Salvo na fatura de ${nomeMes(mes)}` : "Salvo, saiu do saldo da conta", ...aviso].join(". "));
     },
   });
 }
@@ -202,7 +135,7 @@ function formCartao(cartao = null, usado = 0) {
       const args = [d.nome.trim(), limite, fecha, vence, Number(d.conta)];
       if (cartao) await query("UPDATE credit_cards SET name=?,credit_limit=?,closing_day=?,due_day=?,wallet_id=? WHERE id=?", [...args, cartao.id]);
       else state.cartao = (await query("INSERT INTO credit_cards(name,credit_limit,closing_day,due_day,wallet_id) VALUES(?,?,?,?,?)", args)).lastId;
-      toast("Cartão salvo ✓");
+      toast("Cartão salvo");
     },
   });
 }
@@ -210,24 +143,30 @@ function formCartao(cartao = null, usado = 0) {
 function formAssinatura(sub = null) {
   const meios = meiosPagamento(fin.wallets, fin.cards);
   if (!Object.keys(meios).length) return toast("Cadastre uma conta ou um cartão antes.", "error");
-  const atual = sub ? chaveMeio(sub.wallet_id, sub.card_id) : Object.keys(meios)[0];
-  const opcoes = Object.entries(meios).map(([k, m]) => [k, m.label]);
-  if (sub && !meios[atual]) opcoes.push([atual, "(removido)"]);
+  const atual = sub ? chaveMeio(sub.wallet_id, sub.card_id) : "";
+  const removido = sub && !meios[atual] ? [atual, { label: "(removido)", icone: sub.card_id ? "cartao" : "banco" }] : null;
   const listaCategorias = comAtual(sub?.category);
   openSheet({
     title: sub ? sub.name : "Nova assinatura",
     submit: sub ? "Salvar alterações" : "Cadastrar assinatura",
     body: `
       ${input({ name: "nome", label: "Nome", value: sub?.name, placeholder: "Ex.: Globoplay, Claude", autofocus: !sub })}
-      ${row2(valorInput({ name: "valor", label: "Valor mensal (R$)", value: sub?.amount ?? "" }),
-             input({ name: "dia", label: "Dia da cobrança", type: "number", min: 1, max: 31, inputmode: "numeric", value: sub?.day ?? Number(today().slice(8)) }))}
-      ${select({ name: "meio", label: "Pago com", options: opcoes, value: atual })}
+      ${row2(valorInput({ name: "valor", label: "Valor cobrado (R$)", value: sub?.amount ?? "" }),
+             select({ name: "periodo", label: "Cobrança", options: [["month", "Todo mês"], ["year", "Uma vez por ano"]], value: sub?.period || "month" }))}
+      ${row2(input({ name: "dia", label: "Dia da cobrança", type: "number", min: 1, max: 31, inputmode: "numeric", value: sub?.day ?? Number(today().slice(8)) }),
+             `<div class="mes-anual"${sub?.period === "year" ? "" : " hidden"}>${select({ name: "mes", label: "Mês", options: MESES.map((m, i) => [i + 1, maiuscula(m)]), value: sub?.month || Number(today().slice(5, 7)) })}</div>`)}
+      ${campoPagamento(meios, atual, removido)}
       ${select({ name: "categoria", label: "Categoria", options: listaCategorias, value: sub?.category || (categorias().includes("Assinaturas") ? "Assinaturas" : categorias()[0]) })}
       ${sub ? `<p class="hint">O novo valor vale para as próximas cobranças. As já lançadas continuam como estavam.</p>`
             : input({ name: "inicio", label: "Começou em", type: "date", value: today(), hint: "As cobranças são lançadas nos gastos a partir dessa data." })}
       ${sub ? `<div class="sheet-section row-gap">
-        ${sub.active ? `<button type="button" class="btn" data-sheet-act="pausar">⏸ Pausar</button>` : `<button type="button" class="btn" data-sheet-act="reativar">▶ Reativar</button>`}
+        ${sub.active ? `<button type="button" class="btn" data-sheet-act="pausar">${icone("pausa")} Pausar</button>` : `<button type="button" class="btn" data-sheet-act="reativar">${icone("tocar")} Reativar</button>`}
         <button type="button" class="btn danger-ghost" data-sheet-act="excluir">Excluir</button></div>` : ""}`,
+    onReady(dlg) {
+      dlg.addEventListener("change", (e) => {
+        if (e.target.name === "periodo") dlg.querySelector(".mes-anual").hidden = e.target.value !== "year";
+      });
+    },
     actions: {
       async pausar() { await query("UPDATE subscriptions SET active=0 WHERE id=?", [sub.id]); toast("Assinatura pausada"); },
       async reativar() {
@@ -244,32 +183,45 @@ function formAssinatura(sub = null) {
     async onSubmit(d) {
       const valor = parseValor(d.valor), dia = parseInt(d.dia, 10);
       const meio = meios[d.meio] || { wallet_id: sub?.wallet_id, card_id: sub?.card_id };
-      const erro = nomeOk(d.nome, "da assinatura") || valorOk(valor) || (!(dia >= 1 && dia <= 31) && "O dia precisa estar entre 1 e 31.") || (!d.categoria && "Cadastre uma categoria em Cadastros (⚙️ no topo).");
+      const erro = (!d.meio && "Escolha como você paga: conta ou cartão.") || nomeOk(d.nome, "da assinatura") || valorOk(valor) || (!(dia >= 1 && dia <= 31) && "O dia precisa estar entre 1 e 31.") || (!d.categoria && "Cadastre uma categoria em Cadastros (no topo da tela).");
       if (erro) return erro;
-      const args = [d.nome.trim(), valor, d.categoria, meio.card_id, meio.wallet_id, dia];
-      if (sub) await query("UPDATE subscriptions SET name=?,amount=?,category=?,card_id=?,wallet_id=?,day=? WHERE id=?", [...args, sub.id]);
+      const args = [d.nome.trim(), valor, d.categoria, meio.card_id, meio.wallet_id, dia, d.periodo, d.periodo === "year" ? Number(d.mes) : 0];
+      if (sub) await query("UPDATE subscriptions SET name=?,amount=?,category=?,card_id=?,wallet_id=?,day=?,period=?,month=? WHERE id=?", [...args, sub.id]);
       else {
-        await query("INSERT INTO subscriptions(name,amount,category,card_id,wallet_id,day,start_on) VALUES(?,?,?,?,?,?,?)", [...args, d.inicio || today()]);
+        await query("INSERT INTO subscriptions(name,amount,category,card_id,wallet_id,day,period,month,start_on) VALUES(?,?,?,?,?,?,?,?,?)", [...args, d.inicio || today()]);
         await generateSubscriptions();
       }
-      toast("Assinatura salva ✓");
+      toast("Assinatura salva");
     },
   });
 }
 
 function formPagarFatura(card, mes, total) {
+  // O valor vem preenchido com o que está lançado, mas pode ser o do app do banco.
   const contas = fin.wallets.map((w) => [w.id, `${w.name} · ${money(w.current_balance)}`]);
   if (!contas.length) return toast("Cadastre uma conta para pagar a fatura.", "error");
   openSheet({
     title: `Pagar fatura de ${nomeMes(mes)}`,
-    submit: `Pagar ${money(total)}`,
+    submit: "Registrar pagamento",
     body: `
-      <p>${esc(card.name)} · <strong>${money(total)}</strong></p>
+      <p>${esc(card.name)}. Lançado no painel: <strong>${money(total)}</strong></p>
+      ${valorInput({ name: "valor", label: "Valor pago (R$)", value: total || "", hint: "Se a fatura do banco for diferente, coloque o valor dela. É o que sai do saldo." })}
       ${select({ name: "conta", label: "Pagar com a conta", options: contas, value: fin.wallets.some((w) => w.id === card.wallet_id) ? card.wallet_id : contas[0][0] })}
-      ${input({ name: "dia", label: "Data do pagamento", type: "date", value: today() })}`,
+      ${input({ name: "dia", label: "Data do pagamento", type: "date", value: today() })}
+      <label class="check-line quitar" hidden><input type="checkbox" name="quitar"><span>Quitar a fatura mesmo pagando menos (desconto ou estorno)</span></label>`,
+    onReady(dlg) {
+      const campo = dlg.querySelector("[name=valor]");
+      const conferir = () => { dlg.querySelector(".quitar").hidden = !(parseValor(campo.value) < total - 0.005); };
+      campo.addEventListener("input", conferir);
+      conferir();
+    },
     async onSubmit(d) {
-      await query("INSERT INTO card_payments(card_id,ref_month,paid_on,amount,wallet_id) VALUES(?,?,?,?,?)", [card.id, mes, d.dia || today(), total, Number(d.conta)]);
-      toast("Fatura paga ✓");
+      const valor = parseValor(d.valor);
+      if (!(valor > 0)) return "Digite o valor pago.";
+      const desconto = d.quitar && valor < total ? round2(total - valor) : 0;
+      await query("INSERT INTO card_payments(card_id,ref_month,paid_on,amount,wallet_id,discount) VALUES(?,?,?,?,?,?)", [card.id, mes, d.dia || today(), valor, Number(d.conta), desconto]);
+      state.fatura[card.id] = mes; // continua mostrando a fatura que acabou de ser paga
+      toast("Fatura paga");
     },
   });
 }
@@ -280,6 +232,7 @@ function telaResumo() {
   const hoje = today();
   const doMes = fin.entries.filter((e) => e.month === fin.mes);
   const assin = fin.subs.filter((s) => s.active);
+  const assinMes = assin.reduce((t, s) => t + porMes(s), 0);
   const rendeu = sum(fin.boxes, "month_yield");
   const vencimentos = fin.usage
     .flatMap(({ card, invoices }) => Object.entries(invoices).filter(([, inv]) => !inv.paid).map(([month, inv]) => ({ card, month, inv })))
@@ -291,27 +244,33 @@ function telaResumo() {
   const ordenadas = Object.entries(porCategoria).sort((a, b) => b[1] - a[1]);
   const maior = ordenadas[0]?.[1] || 1;
 
+  const entrouNoMes = sum(fin.incomes.filter((i) => i.received_on.slice(0, 7) === fin.mes));
+  const desafios = desafiosAtuais(fin).filter((s) => s.status !== "futuro");
+
   return `
+    ${desafios.map((s) => cartaoDesafio(fin, s, { compacto: true })).join("")}
     <div class="stats">
       ${stat("Patrimônio (contas + caixinhas)", money(fin.nasContas + fin.nasCaixinhas), `Depois de pagar todas as faturas: ${money(fin.nasContas + fin.nasCaixinhas - fin.faturasAbertas)}`, "hero")}
       ${stat("Nas contas", money(fin.nasContas))}
       ${stat("Nas caixinhas", money(fin.nasCaixinhas), fin.boxes.length ? `Rendeu ${money(rendeu)} no mês` : "")}
       ${stat("Gastos no mês", money(totalMes), "Parcelas contam no mês em que vencem")}
       ${stat("Gastos hoje", money(sum(fin.entries.filter((e) => e.date === hoje))))}
+      ${stat("Entradas no mês", money(entrouNoMes))}
+      ${stat(entrouNoMes - totalMes >= 0 ? "Sobra do mês" : "Falta no mês", money(Math.abs(entrouNoMes - totalMes)))}
       ${stat("Faturas em aberto", money(fin.faturasAbertas), "Inclui parcelas futuras")}
-      ${stat("Assinaturas", `${money(sum(assin))}/mês`, `${assin.length} ativa(s)`)}
+      ${stat("Assinaturas", `${money(assinMes)}/mês`, `${assin.length} ativa(s)`)}
     </div>
     ${vencimentos.length ? `${sectionTitle("Próximos vencimentos")}
       <div class="list">${vencimentos.map(({ card, month, inv }) => `
         <a class="list-item" href="#/financas/cartoes" data-act="verFatura" data-card="${card.id}" data-mes="${month}">
-          <span class="list-icon">💳</span>
+          <span class="list-icon">${icone("cartao")}</span>
           <span class="list-main"><strong>${esc(card.name)} · ${esc(nomeMes(month))}</strong>
             <small>Vence em ${dataBR(inv.due)}${hoje > inv.closing ? " · já fechada" : ` · fecha em ${dataBR(inv.closing)}`}</small></span>
           <span class="list-end">${money(inv.total)}</span></a>`).join("")}</div>` : ""}
     ${sectionTitle(`Gastos de ${nomeMes(fin.mes)} por categoria`)}
     <div class="card">${ordenadas.length ? `<div class="bars">${ordenadas.map(([cat, v]) => `
       <div class="bar-row" title="${esc(cat)}: ${money(v)} (${Math.round((100 * v) / totalMes)}%)">
-        <span>${iconeCategoria(cat)} ${esc(cat)}</span>
+        <span>${icone(iconeCategoria(cat))}${esc(cat)}</span>
         <span class="bar-val">${money(v)}<small>${Math.round((100 * v) / totalMes)}%</small></span>
         <div class="bar-track"><i style="width:${((100 * v) / maior).toFixed(1)}%"></i></div></div>`).join("")}</div>`
       : `<p class="muted">Nenhum gasto neste mês ainda.</p>`}</div>`;
@@ -336,122 +295,99 @@ function telaGastos() {
       <div class="list-group-title spread"><span>${diaMes(dia)} · ${semana(dia)}</span><span class="num">${money(sum(itens))}</span></div>
       ${itens.map((e) => `
         <button class="list-item" data-act="editarGasto" data-id="${e.expense_id}" data-k="${e.installment}">
-          <span class="list-icon">${iconeCategoria(e.category)}</span>
+          <span class="list-icon">${icone(iconeCategoria(e.category))}</span>
           <span class="list-main"><strong>${esc(e.description)}</strong>
-            <small>${esc([e.source, e.installment && `parcela ${e.installment}`, e.category, e.note].filter(Boolean).join(" · "))}</small></span>
+            <small>${icone(e.card_id ? "cartao" : "banco", "ic-inline")}${esc([e.source, e.installment && `parcela ${e.installment}`, e.category, e.note].filter(Boolean).join(" · "))}</small></span>
           <span class="list-end">${money(e.amount)}</span></button>`).join("")}`).join("")}</div>`
-      : empty("🧾", "Nenhum gasto encontrado neste mês.", `<button class="btn primary" data-act="novoGasto">Adicionar gasto</button>`)}
-    <p class="hint">Toque numa compra para editar ou excluir. Cada parcela aparece no mês em que vence.</p>`;
-}
-
-function telaContas() {
-  const extratoTipo = { deposit: "⬆️", withdraw: "⬇️", yield: "📈" };
-  const extrato = !fin.extrato.length ? `<p class="muted">Nenhuma movimentação ainda. Comece com um depósito.</p>`
-    : `<div class="list">${fin.extrato.map((r) => `
-      <button class="list-item" data-act="excluirMov" data-id="${r.id}">
-        <span class="list-icon">${extratoTipo[r.kind]}</span>
-        <span class="list-main"><strong>${esc(NOME_MOV[r.kind])} · ${esc(r.box_name)}</strong><small>${dataBR(r.entry_on)}${r.note ? ` · ${esc(r.note)}` : ""}</small></span>
-        <span class="list-end">${r.kind === "withdraw" ? "−" : "+"}${money(r.amount)}</span></button>`).join("")}</div>
-      <p class="hint">Toque numa movimentação para excluí-la.</p>`;
-  return `
-    <div class="stats three">
-      ${stat("Patrimônio total", money(fin.nasContas + fin.nasCaixinhas))}
-      ${stat("Nas contas", money(fin.nasContas))}
-      ${stat("Nas caixinhas", money(fin.nasCaixinhas), fin.boxes.length ? `Rendeu ${money(sum(fin.boxes, "month_yield"))} no mês` : "")}
-    </div>
-    ${sectionTitle("Contas", `<button class="btn small ghost" data-act="novaConta">+ Nova conta</button>`)}
-    ${fin.wallets.length ? `<div class="list">${fin.wallets.map((w) => `
-      <button class="list-item" data-act="editarConta" data-id="${w.id}">
-        <span class="list-icon">${w.kind === "Dinheiro em mãos" ? "💵" : "🏦"}</span>
-        <span class="list-main"><strong>${esc(w.name)}</strong><small>${esc(w.kind)}</small></span>
-        <span class="list-end">${money(w.current_balance)}</span></button>`).join("")}</div>`
-      : empty("🏦", "Adicione sua primeira conta, por exemplo o Nubank.", `<button class="btn primary" data-act="novaConta">Adicionar conta</button>`)}
-    ${fin.wallets.length ? `
-      ${sectionTitle("Caixinhas", `<button class="btn small ghost" data-act="novaCaixinha">+ Nova caixinha</button>`)}
-      ${fin.boxes.length ? `<div class="stack">${fin.boxes.map((b) => `
-        <div class="card stack">
-          <div class="card-head"><div class="card-title">${esc(b.name)} ${badge(b.wallet_name)}</div>
-            <button class="icon-btn" data-act="editarCaixinha" data-id="${b.id}" aria-label="Editar caixinha">✏️</button></div>
-          <div class="spread"><strong class="num" style="font-size:1.35rem">${money(b.balance)}</strong>
-            <button class="btn small" data-act="movimentar" data-id="${b.id}">Movimentar</button></div>
-          <span class="muted small">Rendeu ${money(b.month_yield)} neste mês · ${money(b.total_yield)} no total</span>
-          ${b.goal > 0 ? progress(b.balance / b.goal, `${Math.round((100 * b.balance) / b.goal)}% da meta de ${money(b.goal)}`) : ""}
-        </div>`).join("")}</div>
-        ${sectionTitle("Extrato das caixinhas")}
-        ${extrato}`
-      : empty("🐷", "Nenhuma caixinha ainda. Crie uma para guardar dinheiro com um objetivo.", `<button class="btn primary" data-act="novaCaixinha">Criar caixinha</button>`)}` : ""}`;
+      : empty("recibo", "Nenhum gasto encontrado neste mês.", `<button class="btn primary" data-act="novoGasto">Adicionar gasto</button>`)}
+    <p class="hint">Toque numa compra para editar ou excluir. Compras no cartão aparecem no mês da fatura.</p>`;
 }
 
 function telaCartoes() {
   const hoje = today();
   if (!fin.usage.length) {
-    return empty("💳", "Cadastre seu primeiro cartão. As compras no cartão só saem do saldo da conta quando você paga a fatura.",
+    return empty("cartao", "Cadastre seu primeiro cartão. As compras no cartão só saem do saldo da conta quando você paga a fatura.",
       `<button class="btn primary" data-act="novoCartao">Cadastrar cartão</button>`);
   }
   const atual = fin.usage.find((u) => u.card.id === state.cartao) || fin.usage[0];
   state.cartao = atual.card.id;
   const { card, invoices, used } = atual;
   const aberta = invoiceMonth(hoje, card.closing_day);
-  const meses = [...new Set([...Object.keys(invoices), aberta, addMonths(`${aberta}-01`, 1).slice(0, 7)])].sort();
-  const mes = meses.includes(state.fatura[card.id]) ? state.fatura[card.id] : aberta;
+  const fechada = addMonths(`${aberta}-01`, -1).slice(0, 7); // a última que fechou
+  const meses = [...new Set([...Object.keys(invoices), fechada, aberta, addMonths(`${aberta}-01`, 1).slice(0, 7)])].sort();
+  // Uma fatura fechada e não paga é o que precisa de ação: a aba abre nela.
+  const pendente = meses.find((m) => m < aberta && invoices[m] && !invoices[m].paid && invoices[m].total > 0);
+  const mes = meses.includes(state.fatura[card.id]) ? state.fatura[card.id] : pendente || aberta;
   const idx = meses.indexOf(mes);
   const inv = invoices[mes];
   const { closing, due } = invoiceDates(mes, card.closing_day, card.due_day);
   const total = inv ? inv.total : 0;
   const pago = inv?.paid;
-  const situacao = pago ? badge(`✓ Paga em ${dataBR(pago.paid_on)}`, "green") : hoje > closing ? badge("Fechada", "warn") : badge("Aberta", "blue");
+  const situacao = pago ? badge("Paga", "green") : hoje > closing ? badge("Fechada", "warn") : mes === aberta ? badge("Aberta", "blue") : badge("Futura");
   const contaPaga = pago && (fin.wallets.find((w) => w.id === pago.wallet_id)?.name || "conta arquivada");
+  const falta = pago ? emAberto(inv) : 0;
+  const faltamDias = daysBetween(hoje, closing);
+  const quando = pago ? `Paga em ${dataBR(pago.paid_on)} com ${esc(contaPaga)}: ${money(pago.amount)}${pago.discount ? `, ${money(pago.discount)} de desconto` : ""}`
+    : hoje > closing ? `${due < hoje ? "Venceu" : "Vence"} em ${dataBR(due)}`
+    : `${mes !== aberta ? `Fecha em ${diaMes(closing)}` : faltamDias === 0 ? "Fecha hoje" : `Fecha em ${faltamDias} dia${faltamDias > 1 ? "s" : ""}`} · vence em ${diaMes(due)}`;
+  const seta = (destino, lado, rotulo) => `<button class="icon-btn" data-act="mudarFatura" data-mes="${destino || ""}" aria-label="${rotulo}"${destino ? "" : " disabled"}>${icone(lado)}</button>`;
+  const disponivel = round2(card.credit_limit - used);
 
   return `
     ${fin.usage.length > 1 ? `<div class="chips">${fin.usage.map(({ card: c }) =>
-      `<button class="chip${c.id === card.id ? " on" : ""}" data-act="escolherCartao" data-id="${c.id}">💳 ${esc(c.name)}</button>`).join("")}</div>` : ""}
+      `<button class="chip${c.id === card.id ? " on" : ""}" data-act="escolherCartao" data-id="${c.id}">${icone("cartao")} ${esc(c.name)}</button>`).join("")}</div>` : ""}
     <div class="card stack">
-      <div class="card-head"><div class="card-title">💳 ${esc(card.name)}</div>
+      <div class="card-head"><div class="card-title">${icone("cartao")} ${esc(card.name)}</div>
         <button class="btn small ghost" data-act="editarCartao" data-id="${card.id}">Editar</button></div>
-      <div class="stats three">${stat("Limite", money(card.credit_limit))}${stat("Em aberto", money(used))}${stat("Disponível", money(card.credit_limit - used))}</div>
-      ${card.credit_limit > 0 ? progress(used / card.credit_limit, `${Math.round((100 * used) / card.credit_limit)}% do limite usado`) : ""}
-    </div>
-    <div class="daynav card tight">
-      <button class="icon-btn" data-act="mudarFatura" data-mes="${meses[idx - 1] || ""}" aria-label="Fatura anterior"${idx > 0 ? "" : " disabled"}>◀</button>
-      <strong>Fatura de ${esc(nomeMes(mes))}</strong>
-      <button class="icon-btn" data-act="mudarFatura" data-mes="${meses[idx + 1] || ""}" aria-label="Fatura seguinte"${idx < meses.length - 1 ? "" : " disabled"}>▶</button>
+      ${card.credit_limit > 0
+        ? progress(used / card.credit_limit, disponivel < 0 ? `Passou ${money(-disponivel)} do limite de ${money(card.credit_limit)}` : `Disponível ${money(disponivel)} de ${money(card.credit_limit)}`)
+        : `<span class="muted small">Em aberto: ${money(used)}</span>`}
     </div>
     <div class="card stack">
-      <div class="spread"><div><div class="muted small">Total da fatura</div><strong class="num" style="font-size:1.6rem">${money(total)}</strong></div>${situacao}</div>
-      <div class="muted small">Fecha em ${dataBR(closing)} · vence em ${dataBR(due)}</div>
-      ${pago ? `<div class="muted small">Paga com ${esc(contaPaga)}: ${money(pago.amount)}.</div>
-        ${total - pago.amount > 0.005 ? `<div class="notice">Entraram compras nessa fatura depois do pagamento: faltam ${money(total - pago.amount)}. Desfaça o pagamento e pague de novo com o total.</div>` : ""}
-        <button class="btn" data-act="desfazerPagamento" data-mes="${mes}">Desfazer pagamento</button>`
-      : total > 0 ? (hoje > closing
-        ? `<button class="btn primary block" data-act="pagarFatura" data-mes="${mes}">Pagar ${money(total)}</button>`
-        : `<p class="hint">A fatura ainda está aberta. Você poderá pagá-la depois do fechamento.</p>`) : ""}
+      <div class="daynav">${seta(meses[idx - 1], "esquerda", "Fatura anterior")}
+        <strong>${maiuscula(MESES[Number(mes.slice(5, 7)) - 1])} ${mes.slice(0, 4)}</strong>
+        ${seta(meses[idx + 1], "direita", "Fatura seguinte")}</div>
+      <div class="spread"><strong class="big-value">${money(total)}</strong>${situacao}</div>
+      <div class="muted small">${quando}</div>
+      ${falta > 0.005 ? `<div class="notice spread"><span>Ainda constam ${money(falta)} em aberto.</span>
+        <button class="btn small" data-act="quitarFatura" data-mes="${mes}">Quitar</button></div>` : ""}
+      ${pago ? `<button class="btn small ghost" data-act="desfazerPagamento" data-mes="${mes}">Desfazer pagamento</button>`
+        : hoje > closing ? `<button class="btn primary block" data-act="pagarFatura" data-mes="${mes}">${total > 0 ? `Pagar ${money(total)}` : "Registrar pagamento"}</button>` : ""}
     </div>
     ${inv?.items.length ? `<div class="list">${[...inv.items].sort((a, b) => (a.purchase_date < b.purchase_date ? 1 : -1)).map((e) => `
       <button class="list-item" data-act="editarGasto" data-id="${e.expense_id}" data-k="${e.installment}">
-        <span class="list-icon">${iconeCategoria(e.category)}</span>
+        <span class="list-icon">${icone(iconeCategoria(e.category))}</span>
         <span class="list-main"><strong>${esc(e.description)}</strong><small>${dataBR(e.purchase_date)}${e.installment ? ` · parcela ${e.installment}` : ""} · ${esc(e.category)}</small></span>
         <span class="list-end">${money(e.amount)}</span></button>`).join("")}</div>`
       : `<p class="muted">Nenhuma compra nessa fatura.</p>`}
-    <button class="btn" data-act="novoCartao">+ Novo cartão</button>`;
+    <button class="btn small ghost" data-act="novoCartao">Novo cartão</button>`;
 }
 
 function telaAssinaturas() {
-  const hoje = today();
+  if (!fin.subs.length) {
+    return empty("repetir", "Nenhuma assinatura ainda. Cadastre o que você paga todo mês ou todo ano: a cobrança entra sozinha nos gastos.",
+      `<button class="btn primary" data-act="novaAssinatura">Cadastrar assinatura</button>`);
+  }
   const meios = meiosPagamento(fin.wallets, fin.cards);
-  const ativas = fin.subs.filter((s) => s.active);
+  const ativas = fin.subs.filter((s) => s.active).map((s) => ({ s, proxima: proximaCobranca(s) })).sort((a, b) => String(a.proxima).localeCompare(String(b.proxima)));
+  const pausadas = fin.subs.filter((s) => !s.active);
+  const mensal = ativas.reduce((t, { s }) => t + porMes(s), 0);
+  const linha = (s, quando) => `
+    <button class="list-item" data-act="editarAssinatura" data-id="${s.id}">
+      <span class="list-icon">${icone(s.active ? "repetir" : "pausa")}</span>
+      <span class="list-main"><strong>${esc(s.name)}</strong>
+        <small>${icone(s.card_id ? "cartao" : "banco", "ic-inline")}${esc(meios[chaveMeio(s.wallet_id, s.card_id)]?.label || "(removido)")}${quando ? ` · ${quando}` : ""}</small></span>
+      <span class="list-end">${money(s.amount)}${s.period === "year" ? "<small>por ano</small>" : ""}</span></button>`;
+
   return `
-    <div class="stats">${stat("Por mês", money(sum(ativas)), `${ativas.length} assinatura(s) ativa(s)`)}${stat("Por ano", money(12 * sum(ativas)))}</div>
-    ${fin.subs.length ? `<div class="list">${fin.subs.map((s) => `
-      <button class="list-item" data-act="editarAssinatura" data-id="${s.id}"${s.active ? "" : ' style="opacity:.6"'}>
-        <span class="list-icon">🔁</span>
-        <span class="list-main"><strong>${esc(s.name)}</strong>
-          <small>${esc(meios[chaveMeio(s.wallet_id, s.card_id)]?.label || "(removido)")} · ${s.active ? `próxima em ${dataBR(proximaCobranca(s.day, hoje))}` : "pausada"}</small></span>
-        <span class="list-end">${money(s.amount)}<small>dia ${s.day}</small></span></button>`).join("")}</div>`
-      : empty("🔁", "Nenhuma assinatura ainda. Cadastre as que você paga todo mês (streaming, apps…).", `<button class="btn primary" data-act="novaAssinatura">Cadastrar assinatura</button>`)}
-    <p class="hint">Todo mês a cobrança entra sozinha nos gastos e, no cartão, na fatura certa.</p>`;
+    ${ativas.length ? `<p class="muted"><strong class="num">${money(mensal)}</strong> por mês · <strong class="num">${money(12 * mensal)}</strong> por ano</p>` : ""}
+    <div class="list">
+      ${ativas.map(({ s, proxima }) => linha(s, proxima ? diaMes(proxima) : "")).join("")}
+      ${pausadas.length ? `<div class="list-group-title">Pausadas</div>${pausadas.map((s) => linha(s, "")).join("")}` : ""}
+    </div>`;
 }
 
-const TELAS = { resumo: telaResumo, gastos: telaGastos, contas: telaContas, cartoes: telaCartoes, assinaturas: telaAssinaturas };
+const TELAS = { resumo: telaResumo, gastos: telaGastos, entradas: () => telaEntradas(fin), analise: () => telaAnalise(fin), desafios: () => telaDesafios(fin), contas: () => telaContas(fin), cartoes: telaCartoes, assinaturas: telaAssinaturas };
 
 export default {
   title: "Finanças",
@@ -459,16 +395,21 @@ export default {
   async render(sub) {
     const aba = TELAS[sub] ? sub : "resumo";
     fin = await loadFinance();
-    if (aba === "contas") {
-      fin.extrato = await query(`SELECT e.id,e.entry_on,e.kind,e.amount,e.note,b.name AS box_name
-        FROM box_entries e JOIN savings_boxes b ON b.id=e.box_id WHERE b.active=1 ORDER BY e.entry_on DESC,e.id DESC LIMIT 50`);
-    }
-    const fab = aba === "assinaturas" ? { label: "Nova assinatura", act: "novaAssinatura" } : { label: "Novo gasto", act: "novoGasto" };
-    return { html: segTabs("financas", ABAS, aba) + TELAS[aba](), fab };
+    const FABS = { assinaturas: ["Nova assinatura", "novaAssinatura"], entradas: ["Nova entrada", "novaEntrada"], desafios: ["Novo desafio", "novoDesafio"] };
+    const [label, act] = FABS[aba] || ["Novo gasto", "novoGasto"];
+    const fab = { label, act };
+    return { html: segTabs("financas", ABAS, aba) + (await TELAS[aba]()), fab };
   },
 
   actions: {
-    novoGasto: () => formGasto(),
+    ...acoesAnalise,
+    ...acoesDesafios,
+    ...acoesEntradas,
+    ...acoesContas,
+    novoGasto() {
+      // Aberto a partir da aba Cartões, o gasto já vem no cartão que está na tela.
+      formGasto(null, location.hash.endsWith("/cartoes") && state.cartao ? `cartao:${state.cartao}` : "");
+    },
     editarGasto(el) {
       const e = fin.entries.find((x) => x.expense_id === Number(el.dataset.id));
       if (e) formGasto(e);
@@ -476,18 +417,6 @@ export default {
     mesGastos(el) {
       state.mesGastos = addMonths(`${state.mesGastos || fin.mes}-01`, Number(el.dataset.step)).slice(0, 7);
       return refresh();
-    },
-    novaConta: () => formConta(),
-    editarConta: (el) => formConta(fin.wallets.find((w) => w.id === Number(el.dataset.id))),
-    novaCaixinha: () => formCaixinha(),
-    editarCaixinha: (el) => formCaixinha(fin.boxes.find((b) => b.id === Number(el.dataset.id))),
-    movimentar: (el) => formMovimento(Number(el.dataset.id)),
-    async excluirMov(el) {
-      const r = fin.extrato.find((x) => x.id === Number(el.dataset.id));
-      if (!(await confirmar(`Excluir ${NOME_MOV[r.kind].toLowerCase()} de ${money(r.amount)} em ${r.box_name}?`, { ok: "Excluir" }))) return;
-      await query("DELETE FROM box_entries WHERE id=?", [r.id]);
-      toast("Movimentação excluída");
-      await refresh();
     },
     novoCartao: () => formCartao(),
     editarCartao(el) {
@@ -506,7 +435,15 @@ export default {
     },
     pagarFatura(el) {
       const u = fin.usage.find((x) => x.card.id === state.cartao);
-      formPagarFatura(u.card, el.dataset.mes, u.invoices[el.dataset.mes].total);
+      formPagarFatura(u.card, el.dataset.mes, u.invoices[el.dataset.mes]?.total || 0);
+    },
+    async quitarFatura(el) {
+      const inv = fin.usage.find((x) => x.card.id === state.cartao).invoices[el.dataset.mes];
+      const falta = emAberto(inv);
+      if (!(await confirmar(`Dar ${money(falta)} como quitado? Não sai dinheiro de nenhuma conta.`, { ok: "Quitar", danger: false }))) return;
+      await query("UPDATE card_payments SET discount=discount+? WHERE card_id=? AND ref_month=?", [falta, state.cartao, el.dataset.mes]);
+      toast("Fatura quitada");
+      await refresh();
     },
     async desfazerPagamento(el) {
       if (!(await confirmar("Desfazer o pagamento desta fatura? O valor volta para a conta.", { ok: "Desfazer" }))) return;
@@ -519,6 +456,7 @@ export default {
   },
 
   changes: {
+    ...mudancasAnalise,
     categoria(el) { state.categoria = el.value; return refresh(); },
   },
 };

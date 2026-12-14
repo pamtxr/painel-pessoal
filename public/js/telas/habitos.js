@@ -1,14 +1,19 @@
 import { batch, query } from "../api.js";
-import { addDays, addMonths, DIAS_ABREV, daysBetween, daysInMonth, diaMes, monthOf, nomeMes, today, weekday, ymd } from "../datas.js";
-import { app, badge, comboInput, confirmar, empty, esc, fmtNum, input, openSheet, progress, row2, sectionTitle, segTabs, select, stat, toast } from "../ui.js";
+import { addDays, addMonths, DIAS_ABREV, daysInMonth, diaMes, monthOf, nomeMes, today, weekday, ymd } from "../datas.js";
+import { parseValor } from "../db.js";
+import {
+  ativoEm, carregarHabitos, comparar, desempenho, desempenhoDoMes, DIAS_NOME, doDia, frasesDoMes, porDiaSemana, primeiroRegistro, sequencia, temHistorico,
+} from "../habitos_calc.js";
+import { app, badge, comboInput, confirmar, empty, esc, fmtNum, input, openSheet, progress, row2, sectionTitle, segTabs, select, textarea, toast } from "../ui.js";
+import { icone, nomeIcone, seletorIcone } from "../icones.js";
 
 const ABAS = [["hoje", "Hoje"], ["semana", "Semana"], ["mes", "Mês"], ["lista", "Meus hábitos"]];
-const EMOJIS = ["✅", "📖", "💧", "🏃", "🧘", "🧴", "💪", "🥗", "😴", "🧹", "💊", "🚶", "🎧", "✍️", "🦷", "🌞",
-  "🧠", "🎨", "🐶", "🪥", "🍎", "☕", "🛏️", "💰", "📵", "🧺", "🌱", "🚿"];
+const ICONES_HABITO = ["check-circulo", "livro", "gota", "corrida", "meditacao", "brilho", "haltere", "maca", "lua", "cesto", "pilula", "passos",
+  "fone", "caneta", "sol", "cerebro", "paleta", "pata", "cafe", "cama", "moeda", "sem-celular", "folha", "chuveiro", "sorriso", "filme", "coracao", "musica"];
 const UNIDADES = ["L", "ml", "copos", "min", "h", "páginas", "km", "passos", "vezes"];
 const TAGS_PADRAO = ["Saúde", "Fitness", "Social", "Trabalho", "Manhã", "Estudo", "Casa", "Bem-estar"];
 const FREQUENCIAS = [["day", "Todo dia"], ["week", "Vezes por semana"], ["month", "Vezes por mês"]];
-const CHECK = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>`;
+const CHECK = icone("check");
 
 const state = { dia: null, semana: 0, tags: new Set(), mes: null, mostrar: "todos" };
 let cache = {}; // dados da última tela, usados pelas ações
@@ -18,84 +23,67 @@ const rotuloFreq = (h) => (h.freq_type === "week" ? `${h.freq_count}x por semana
 const rotuloMeta = (h) => (h.unit ? `${fmtNum(h.target)} ${h.unit}` : "Feito / não feito");
 const titulo = (h) => `<div class="card-title"><span>${esc(h.name)}</span>${h.tag ? badge(h.tag, "green") : ""}</div>`;
 
-/** Days in a row up to `dia`; today still being open does not break the streak. */
-function sequencia(datas, dia) {
-  let d = datas.has(dia) ? dia : addDays(dia, -1);
-  let total = 0;
-  while (datas.has(d)) { total++; d = addDays(d, -1); }
-  return total;
-}
-
-function agrupar(rows) {
-  const out = new Map();
-  for (const r of rows) {
-    if (!out.has(r.habit_id)) out.set(r.habit_id, new Set());
-    out.get(r.habit_id).add(r.logged_on);
-  }
-  return out;
-}
-
 const registrar = (habitId, dia, feito, quantidade) =>
   query(`INSERT INTO habit_logs(habit_id,logged_on,done,amount) VALUES(?,?,?,?)
     ON CONFLICT(habit_id,logged_on) DO UPDATE SET done=excluded.done,amount=excluded.amount`, [habitId, dia, feito ? 1 : 0, quantidade]);
+
+const vazio = () => empty("folha", "Nenhum hábito ainda. Cadastre o primeiro.", `<button class="btn primary" data-act="novo">Novo hábito</button>`);
+const iconeHabito = (h) => icone(h.emoji, "", "check-circulo");
 
 // ---------- Hoje ----------
 async function telaHoje() {
   const hoje = today();
   const dia = state.dia && state.dia <= hoje ? state.dia : hoje;
-  const [habits, feitosRows] = await batch([
-    [`SELECT h.id,h.name,h.emoji,h.tag,h.freq_type,h.freq_count,h.target,h.unit,COALESCE(l.done,0) AS done,l.amount
-      FROM habits h LEFT JOIN habit_logs l ON l.habit_id=h.id AND l.logged_on=? WHERE h.active=1 ORDER BY h.id`, [dia]],
-    ["SELECT habit_id,logged_on FROM habit_logs WHERE done=1 AND logged_on<=?", [dia]],
-  ]);
+  const todos = await carregarHabitos();
+  // Hábitos ativos, mais os arquivados depois, quando se olha um dia anterior em que foram feitos.
+  const habits = todos.filter((h) => h.active || h.feitos.has(dia));
   cache.habits = habits;
   cache.dia = dia;
-  const datasPor = agrupar(feitosRows);
   const inicioSemana = addDays(dia, -weekday(dia));
-  const semana = new Set(Array.from({ length: 7 }, (_, i) => addDays(inicioSemana, i)));
+  const fimSemana = addDays(inicioSemana, 6);
   const label = dia === hoje ? "Hoje" : dia === addDays(hoje, -1) ? "Ontem" : new Date(`${dia}T12:00:00`).toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "short" });
 
-  let concluidos = 0, devidos = 0;
   const cards = habits.map((h) => {
-    const datas = datasPor.get(h.id) || new Set();
-    const feito = Boolean(h.done);
-    const qtd = Number(h.amount || 0);
-    let extra = "", metaCumprida = true;
+    const log = h.logs.get(dia);
+    const feito = h.feitos.has(dia);
+    const qtd = Number(log?.amount || 0);
+    const datas = [...h.feitos].filter((d) => d <= dia);
+    let extra = "";
     if (h.freq_type === "day") {
-      const seguidos = sequencia(datas, dia);
-      if (seguidos) extra = `<span class="habit-meta">🔥 ${seguidos} dia${seguidos > 1 ? "s" : ""} seguido${seguidos > 1 ? "s" : ""}</span>`;
+      const seguidos = sequencia(h.feitos, dia);
+      if (seguidos) extra = `<span class="habit-meta">${icone("chama")}${seguidos} dia${seguidos > 1 ? "s" : ""} seguido${seguidos > 1 ? "s" : ""}</span>`;
     } else {
-      const feitas = h.freq_type === "week" ? [...datas].filter((d) => semana.has(d)).length : [...datas].filter((d) => monthOf(d) === monthOf(dia)).length;
+      const feitas = h.freq_type === "week" ? datas.filter((d) => d >= inicioSemana && d <= fimSemana).length : datas.filter((d) => monthOf(d) === monthOf(dia)).length;
       extra = progress(feitas / h.freq_count, `${feitas} de ${h.freq_count} ${h.freq_type === "week" ? "nesta semana" : "neste mês"}`);
-      metaCumprida = feitas >= h.freq_count;
     }
-    concluidos += feito ? 1 : 0;
-    devidos += h.freq_type === "day" || feito || !metaCumprida ? 1 : 0;
 
+    const anotar = feito || log?.note
+      ? `<button class="icon-btn" data-act="anotar" data-id="${h.id}" data-dia="${dia}" aria-label="Observação de ${esc(h.name)}">${icone("editar")}</button>` : "";
     const controle = h.unit
       ? `<div class="stepper">
-          <button data-act="passo" data-id="${h.id}" data-step="-1" aria-label="Menos">−</button>
+          <button data-act="passo" data-id="${h.id}" data-step="-1" aria-label="Menos">${icone("menos")}</button>
           <input type="text" inputmode="decimal" value="${fmtNum(qtd)}" data-change="quantidade" data-id="${h.id}" aria-label="Quanto você fez (${esc(h.unit)})">
-          <button data-act="passo" data-id="${h.id}" data-step="1" aria-label="Mais">+</button>
+          <button data-act="passo" data-id="${h.id}" data-step="1" aria-label="Mais">${icone("mais")}</button>
           <span class="unit">${esc(h.unit)}</span></div>`
       : `<button class="check${feito ? " on" : ""}" data-act="alternar" data-id="${h.id}" aria-pressed="${feito}" aria-label="${feito ? "Desmarcar" : "Marcar"} ${esc(h.name)}">${CHECK}</button>`;
     return `<div class="card stack${feito ? " done" : ""}">
-      <div class="habit"><span class="habit-emoji">${esc(h.emoji)}</span>
+      <div class="habit"><span class="habit-icon">${iconeHabito(h)}</span>
         <div class="habit-main">${titulo(h)}<span class="habit-meta">${esc(rotuloFreq(h))} · ${esc(rotuloMeta(h))}</span></div>
-        ${h.unit ? "" : controle}</div>
-      ${h.unit ? `<div class="spread">${controle}${feito ? badge("✓ Meta batida", "green") : ""}</div>${progress(qtd / h.target, `${fmtNum(qtd)} de ${fmtNum(h.target)} ${h.unit}`)}` : ""}
+        ${anotar}${h.unit ? "" : controle}</div>
+      ${h.unit ? `<div class="spread">${controle}${feito ? badge("Meta batida", "green") : ""}</div>${progress(qtd / h.target, `${fmtNum(qtd)} de ${fmtNum(h.target)} ${h.unit}`)}` : ""}
+      ${log?.note ? `<p class="nota">${esc(log.note)}</p>` : ""}
       ${extra}</div>`;
   });
+  const { devidos, feitos } = doDia(todos, dia);
 
   return `
     <div class="daynav card tight">
-      <button class="icon-btn" data-act="dia" data-step="-1" aria-label="Dia anterior">◀</button>
+      <button class="icon-btn" data-act="dia" data-step="-1" aria-label="Dia anterior">${icone("esquerda")}</button>
       <strong>${esc(label.charAt(0).toUpperCase() + label.slice(1))}</strong>
-      <button class="icon-btn" data-act="dia" data-step="1" aria-label="Dia seguinte"${dia >= hoje ? " disabled" : ""}>▶</button>
+      <button class="icon-btn" data-act="dia" data-step="1" aria-label="Dia seguinte"${dia >= hoje ? " disabled" : ""}>${icone("direita")}</button>
     </div>
-    ${habits.length ? `<div class="card">${progress(devidos ? concluidos / devidos : 1, `${concluidos} de ${devidos} concluídos`)}</div>
-      <div class="stack">${cards.join("")}</div>`
-      : empty("🌱", "Nenhum hábito ainda. Cadastre o primeiro.", `<button class="btn primary" data-act="novo">Novo hábito</button>`)}`;
+    ${habits.length ? `${devidos ? `<div class="card">${progress(feitos / devidos, `${feitos} de ${devidos} concluídos`)}</div>` : ""}
+      <div class="stack">${cards.join("")}</div>` : vazio()}`;
 }
 
 // ---------- Semana ----------
@@ -104,61 +92,70 @@ async function telaSemana() {
   const inicio = addDays(addDays(hoje, -weekday(hoje)), 7 * state.semana);
   const dias = Array.from({ length: 7 }, (_, i) => addDays(inicio, i));
   const fim = dias[6];
-  const [habitos, registros] = await batch([
-    [`SELECT id,name,emoji,tag,freq_type,freq_count,target,unit,created_at FROM habits
-      WHERE active=1 OR id IN (SELECT habit_id FROM habit_logs WHERE done=1 AND logged_on BETWEEN ? AND ?) ORDER BY id`, [inicio, fim]],
-    ["SELECT habit_id,logged_on FROM habit_logs WHERE done=1 AND logged_on<=?", [fim]],
-  ]);
-  const feitas = agrupar(registros);
-  cache.semana = { habitos, feitas };
+  const todos = await carregarHabitos();
+  const habitos = todos.filter((h) => h.active || dias.some((d) => h.feitos.has(d)));
+  cache.semana = habitos;
   const nav = `<div class="daynav card tight">
-    <button class="icon-btn" data-act="semana" data-step="-1" aria-label="Semana anterior">◀</button>
+    <button class="icon-btn" data-act="semana" data-step="-1" aria-label="Semana anterior">${icone("esquerda")}</button>
     <strong>${diaMes(inicio)} a ${diaMes(fim)}${state.semana === 0 ? " · esta semana" : ""}</strong>
-    <button class="icon-btn" data-act="semana" data-step="1" aria-label="Semana seguinte"${state.semana >= 0 ? " disabled" : ""}>▶</button></div>`;
-  if (!habitos.length) return nav + empty("🌱", "Nenhum hábito ainda. Cadastre o primeiro.", `<button class="btn primary" data-act="novo">Novo hábito</button>`);
+    <button class="icon-btn" data-act="semana" data-step="1" aria-label="Semana seguinte"${state.semana >= 0 ? " disabled" : ""}>${icone("direita")}</button></div>`;
+  if (!habitos.length) return nav + vazio();
 
   const etiquetas = [...new Set(habitos.map((h) => h.tag).filter(Boolean))].sort();
   for (const t of state.tags) if (!etiquetas.includes(t)) state.tags.delete(t);
-  const visiveis = habitos.filter((h) => !state.tags.size || state.tags.has(h.tag));
-  const feitoEm = (h, iso) => feitas.get(h.id)?.has(iso);
+  const filtrar = (lista) => lista.filter((h) => !state.tags.size || state.tags.has(h.tag));
+  const visiveis = filtrar(habitos);
+
+  // A semana em andamento é comparada com a anterior até o mesmo dia da semana.
+  const corte = fim < hoje ? fim : hoje;
+  const fechado = fim < hoje ? fim : addDays(hoje, -1); // último dia já encerrado
+  const agora = desempenho(filtrar(todos), inicio, fechado);
+  const antes = desempenho(filtrar(todos), addDays(inicio, -7), addDays(fechado, -7));
+  const comparacao = comparar(agora.pct, antes.pct, state.semana === 0 ? { a: "à semana passada", de: "da semana passada" } : { a: "à semana anterior", de: "da semana anterior" });
 
   const faixa = dias.map((d, i) => {
     const futuro = d > hoje;
-    const devidosDia = visiveis.filter((h) => (h.freq_type === "day" && h.created_at <= d) || feitoEm(h, d));
-    const feitosDia = devidosDia.filter((h) => feitoEm(h, d)).length;
-    const largura = futuro || !devidosDia.length ? 0 : Math.round((100 * feitosDia) / devidosDia.length);
+    const r = doDia(visiveis, d);
+    const largura = futuro || !r.devidos ? 0 : Math.round((100 * r.feitos) / r.devidos);
     return `<div class="d${d === hoje ? " today" : ""}${futuro ? " future" : ""}"><div>${d === hoje ? "Hoje" : DIAS_ABREV[i]}</div>
-      <div class="box">${futuro ? "–" : `${feitosDia}/${devidosDia.length}`}<div class="bar"><i style="width:${largura}%"></i></div></div></div>`;
+      <div class="box">${futuro || !r.devidos ? "–" : `${r.feitos}/${r.devidos}`}<div class="bar"><i style="width:${largura}%"></i></div></div></div>`;
   }).join("");
 
-  const referencia = hoje < fim ? hoje : fim;
   const cards = visiveis.map((h) => {
-    const datas = feitas.get(h.id) || new Set();
-    const naSemana = dias.filter((d) => datas.has(d)).length;
+    const naSemana = dias.filter((d) => h.feitos.has(d)).length;
     let status;
     if (h.freq_type === "day") {
-      const seguidos = sequencia(datas, referencia);
-      status = `${seguidos ? `🔥 ${seguidos} seguido(s) · ` : ""}${naSemana}/7 nesta semana`;
+      const seguidos = sequencia(h.feitos, corte);
+      status = `${seguidos ? `${seguidos} seguido(s), ` : ""}${naSemana}/7 nesta semana`;
     } else if (h.freq_type === "week") status = `${naSemana}/${h.freq_count} nesta semana`;
-    else status = `${[...datas].filter((d) => monthOf(d) === monthOf(referencia)).length}/${h.freq_count} no mês · ${naSemana} nesta semana`;
+    else status = `${[...h.feitos].filter((d) => monthOf(d) === monthOf(corte)).length}/${h.freq_count} no mês · ${naSemana} nesta semana`;
     if (h.unit) status += ` · marcar = ${fmtNum(h.target)} ${h.unit}`;
     return `<div class="card">
-      <div class="habit"><span class="habit-emoji">${esc(h.emoji)}</span><div class="habit-main">${titulo(h)}<span class="habit-meta">${esc(status)}</span></div></div>
-      <div class="weekpick">${dias.map((d, i) => `<button class="${datas.has(d) ? "on" : ""}" data-act="marcarDia" data-id="${h.id}" data-dia="${d}"
-        aria-pressed="${datas.has(d)}" aria-label="${DIAS_ABREV[i]} ${diaMes(d)}"${d > hoje ? " disabled" : ""}>${DIAS_ABREV[i]}</button>`).join("")}</div></div>`;
+      <div class="habit"><span class="habit-icon">${iconeHabito(h)}</span><div class="habit-main">${titulo(h)}<span class="habit-meta">${esc(status)}</span></div></div>
+      <div class="weekpick">${dias.map((d, i) => {
+        const feito = h.feitos.has(d);
+        const parcial = !feito && h.logs.get(d)?.amount > 0;
+        return `<button class="${feito ? "on" : parcial ? "parcial" : ""}" data-act="marcarDia" data-id="${h.id}" data-dia="${d}"
+          aria-pressed="${feito}" aria-label="${DIAS_ABREV[i]} ${diaMes(d)}${parcial ? ", parcial" : ""}"${d > hoje ? " disabled" : ""}>${DIAS_ABREV[i]}</button>`;
+      }).join("")}</div></div>`;
   }).join("");
 
   return `${nav}
     ${etiquetas.length ? `<div class="chips">${etiquetas.map((t) => `<button class="chip${state.tags.has(t) ? " on" : ""}" data-act="tag" data-tag="${esc(t)}">${esc(t)}</button>`).join("")}</div>` : ""}
+    ${agora.pct != null ? `<p class="muted"><strong class="num destaque">${agora.pct}%</strong>${state.semana === 0 ? " até ontem" : ""}${comparacao ? ` · ${comparacao}` : ""}</p>` : ""}
     <div class="strip">${faixa}</div>
     <div class="stack">${cards}</div>`;
 }
 
 // ---------- Mês ----------
+const barra = (rotulo, pct, maior = 100) => `<div class="bar-row">
+  <span>${esc(rotulo)}</span><span class="bar-val">${pct}%</span>
+  <div class="bar-track"><i style="width:${maior ? ((100 * pct) / maior).toFixed(1) : 0}%"></i></div></div>`;
+
 async function telaMes() {
   const hoje = today();
-  const [[{ primeiro }]] = await batch([["SELECT MIN(d) AS primeiro FROM (SELECT MIN(created_at) AS d FROM habits UNION ALL SELECT MIN(logged_on) FROM habit_logs)"]]);
-  const primeiroMes = monthOf(primeiro || hoje);
+  const todos = await carregarHabitos();
+  const primeiroMes = monthOf([...todos.map((h) => h.inicio), primeiroRegistro(todos) || hoje].sort()[0] || hoje);
   const atual = monthOf(hoje);
   const mes = state.mes && state.mes >= primeiroMes && state.mes <= atual ? state.mes : atual;
   const y = Number(mes.slice(0, 4)), m = Number(mes.slice(5, 7));
@@ -166,104 +163,130 @@ async function telaMes() {
   const inicioMes = ymd(y, m, 1);
   const fimMes = ymd(y, m, total);
   const ultimoDia = fimMes < hoje ? fimMes : hoje;
+  const dias = Array.from({ length: total }, (_, i) => ymd(y, m, i + 1));
 
-  const [habitos, registros] = await batch([
-    [`SELECT id,name,emoji,tag,freq_type,freq_count,target,unit,created_at FROM habits
-      WHERE active=1 OR id IN (SELECT habit_id FROM habit_logs WHERE done=1 AND substr(logged_on,1,7)=?) ORDER BY id`, [mes]],
-    ["SELECT habit_id,logged_on,done,amount FROM habit_logs WHERE substr(logged_on,1,7)=?", [mes]],
-  ]);
+  // Só entra quem esteve ativo em algum dia do mês ou foi feito nele.
+  const habitos = todos.filter((h) => dias.some((d) => h.feitos.has(d) || (d <= ultimoDia && ativoEm(h, d))));
+  cache.mes = habitos;
   const nav = `<div class="daynav card tight">
-    <button class="icon-btn" data-act="mes" data-step="-1" aria-label="Mês anterior"${mes > primeiroMes ? "" : " disabled"}>◀</button>
+    <button class="icon-btn" data-act="mes" data-step="-1" aria-label="Mês anterior"${mes > primeiroMes ? "" : " disabled"}>${icone("esquerda")}</button>
     <strong>${esc(nomeMes(mes).replace(/^./, (c) => c.toUpperCase()))}</strong>
-    <button class="icon-btn" data-act="mes" data-step="1" aria-label="Mês seguinte"${mes < atual ? "" : " disabled"}>▶</button></div>`;
-  if (!habitos.length) return nav + empty("🌱", "Nenhum hábito ainda. Cadastre o primeiro.", `<button class="btn primary" data-act="novo">Novo hábito</button>`);
+    <button class="icon-btn" data-act="mes" data-step="1" aria-label="Mês seguinte"${mes < atual ? "" : " disabled"}>${icone("direita")}</button></div>`;
+  if (!habitos.length) return nav + vazio();
 
-  const diasFeitos = new Map(), qtd = new Map(), diasQtd = new Map();
-  for (const r of registros) {
-    if (r.done) (diasFeitos.get(r.habit_id) || diasFeitos.set(r.habit_id, new Set()).get(r.habit_id)).add(r.logged_on);
-    if (r.amount) { qtd.set(r.habit_id, (qtd.get(r.habit_id) || 0) + Number(r.amount)); diasQtd.set(r.habit_id, (diasQtd.get(r.habit_id) || 0) + 1); }
-  }
-  const resumos = habitos.map((h) => {
-    const feitos = diasFeitos.get(h.id) || new Set();
-    // Dias antes do hábito existir (ou do primeiro registro) não contam contra ele.
-    const comeco = [h.created_at.slice(0, 10), ...feitos].sort()[0];
-    const desde = comeco > inicioMes ? comeco : inicioMes;
-    const elegiveis = Math.max(daysBetween(desde, ultimoDia) + 1, 0);
-    const esperado = h.freq_type === "day" ? elegiveis : h.freq_type === "month" ? h.freq_count : Math.ceil((h.freq_count * elegiveis) / 7);
-    return { h, feitos, esperado };
-  });
-  const cumpridos = resumos.filter((r) => r.esperado && r.feitos.size >= r.esperado).length;
-  const diasComRegistro = new Set(resumos.flatMap((r) => [...r.feitos])).size;
-  const registrosTotal = resumos.reduce((s, r) => s + r.feitos.size, 0);
+  const resumo = desempenhoDoMes(todos, mes);
+  const frases = frasesDoMes(todos, mes).slice(1); // a primeira frase repete o número grande
 
   if (state.mostrar !== "todos" && !habitos.some((h) => String(h.id) === state.mostrar)) state.mostrar = "todos";
+  const um = habitos.find((h) => String(h.id) === state.mostrar);
   const celulas = DIAS_ABREV.map((d) => `<div class="h">${d}</div>`);
   for (let i = 0; i < weekday(inicioMes); i++) celulas.push('<div class="c blank"></div>');
-  for (let d = 1; d <= total; d++) {
-    const iso = ymd(y, m, d);
+  dias.forEach((iso, i) => {
     let classes = `c${iso === hoje ? " today" : ""}${iso > hoje ? " future" : ""}`;
     let estilo = "", detalhe = "";
-    if (state.mostrar === "todos") {
-      const devidos = habitos.filter((h) => (h.freq_type === "day" && h.created_at <= iso) || diasFeitos.get(h.id)?.has(iso));
-      const feitos = devidos.filter((h) => diasFeitos.get(h.id)?.has(iso)).length;
-      if (iso <= hoje && devidos.length) {
-        detalhe = `<small>${feitos}/${devidos.length}</small>`;
-        if (feitos) estilo = ` style="background:color-mix(in srgb, var(--accent) ${Math.round(20 + (70 * feitos) / devidos.length)}%, transparent)"`;
+    if (!um) {
+      const r = doDia(habitos, iso);
+      if (iso <= hoje && r.devidos) {
+        detalhe = `<small>${r.feitos}/${r.devidos}</small>`;
+        if (r.feitos) estilo = ` style="background:color-mix(in srgb, var(--accent) ${Math.round(20 + (70 * r.feitos) / r.devidos)}%, transparent)"`;
       }
-    } else if (diasFeitos.get(Number(state.mostrar))?.has(iso)) {
-      classes += " done";
-      detalhe = "<small>✓</small>";
-    }
-    celulas.push(`<div class="${classes}"${estilo}>${d}${detalhe}</div>`);
-  }
+    } else if (um.feitos.has(iso)) classes += " done";
+    celulas.push(`<div class="${classes}"${estilo}>${i + 1}${detalhe}</div>`);
+  });
+
+  const semanais = mes === atual && temHistorico(todos) ? porDiaSemana(todos) : null;
+  const maiorDia = semanais ? Math.max(...semanais.map((v) => v || 0)) : 0;
+  const etiquetas = [...new Set(habitos.map((h) => h.tag).filter(Boolean))].sort()
+    .map((t) => ({ t, pct: desempenho(habitos.filter((h) => h.tag === t), inicioMes, ultimoDia).pct }))
+    .filter((x) => x.pct != null);
 
   return `${nav}
-    <div class="stats three">${stat("Metas cumpridas", `${cumpridos} de ${resumos.length}`)}${stat("Registros no mês", String(registrosTotal))}${stat("Dias com registro", String(diasComRegistro))}</div>
-    ${sectionTitle("Calendário")}
+    ${resumo.pct != null ? `<div class="card stack">
+      <div><strong class="big-value">${resumo.pct}%</strong> <span class="muted small">${resumo.comparacao || "do planejado"}</span></div>
+      ${frases.length ? `<p>${esc(frases.join(" "))}</p>` : ""}</div>` : ""}
     <div class="card stack">
       <select data-change="mostrar" aria-label="Mostrar">
         <option value="todos">Todos os hábitos</option>
-        ${habitos.map((h) => `<option value="${h.id}"${String(h.id) === state.mostrar ? " selected" : ""}>${esc(h.emoji)} ${esc(h.name)}</option>`).join("")}
+        ${habitos.map((h) => `<option value="${h.id}"${String(h.id) === state.mostrar ? " selected" : ""}>${esc(h.name)}</option>`).join("")}
       </select>
       <div class="cal">${celulas.join("")}</div>
     </div>
+    ${semanais && maiorDia ? `${sectionTitle("Dias da semana")}
+      <div class="card"><div class="bars">${semanais.map((v, i) => (v == null ? "" : barra(DIAS_NOME[i].replace(/^./, (c) => c.toUpperCase()), v, maiorDia))).join("")}</div>
+      <p class="hint">Quanto você cumpre em cada dia, nas últimas 8 semanas.</p></div>` : ""}
+    ${etiquetas.length > 1 ? `${sectionTitle("Por etiqueta")}<div class="card"><div class="bars">${etiquetas.map((x) => barra(x.t, x.pct)).join("")}</div></div>` : ""}
     ${sectionTitle("Por hábito")}
-    <div class="stack">${resumos.map(({ h, feitos, esperado }) => {
-      const soma = qtd.get(h.id) || 0, n = diasQtd.get(h.id) || 0;
+    <div class="stack">${habitos.map((h) => {
+      const r = desempenho([h], inicioMes, ultimoDia);
+      const registros = dias.map((d) => h.logs.get(d)).filter(Boolean);
+      const comQtd = registros.filter((l) => l.amount > 0);
+      const soma = comQtd.reduce((s, l) => s + Number(l.amount), 0);
+      const notas = registros.filter((l) => l.note).reverse();
       return `<div class="card stack">
-        <div class="habit"><span class="habit-emoji">${esc(h.emoji)}</span><div class="habit-main">${titulo(h)}<span class="habit-meta">${esc(rotuloFreq(h))} · ${esc(rotuloMeta(h))}</span></div></div>
-        ${esperado ? progress(feitos.size / esperado, `${feitos.size} de ${esperado}`) : `<span class="habit-meta">${feitos.size} registro(s)</span>`}
-        ${h.unit ? `<span class="habit-meta">Total: ${fmtNum(soma)} ${esc(h.unit)} · média de ${fmtNum(n ? soma / n : 0)} ${esc(h.unit)} por dia com registro</span>` : ""}
+        <div class="habit"><span class="habit-icon">${iconeHabito(h)}</span><div class="habit-main">${titulo(h)}<span class="habit-meta">${esc(rotuloFreq(h))} · ${esc(rotuloMeta(h))}</span></div></div>
+        ${r.pct != null ? progress(r.pct / 100, `${r.vezes} ${r.vezes === 1 ? "vez" : "vezes"} · ${r.pct}%`) : `<span class="habit-meta">${r.vezes ? `${r.vezes} ${r.vezes === 1 ? "vez" : "vezes"}` : "Ainda sem registros"}</span>`}
+        ${h.unit && comQtd.length ? `<span class="habit-meta">Total: ${fmtNum(soma)} ${esc(h.unit)} · média de ${fmtNum(soma / comQtd.length)} ${esc(h.unit)} por dia com registro</span>` : ""}
+        ${notas.length ? `<details class="notas"><summary>${notas.length} ${notas.length === 1 ? "observação" : "observações"}</summary>
+          ${notas.map((l) => `<button class="nota" data-act="anotar" data-id="${h.id}" data-dia="${l.logged_on}"><strong>${diaMes(l.logged_on)}</strong> ${esc(l.note)}</button>`).join("")}</details>` : ""}
       </div>`;
     }).join("")}</div>`;
 }
 
 // ---------- Meus hábitos ----------
 async function telaLista() {
-  const habitos = await query("SELECT * FROM habits WHERE active=1 ORDER BY id");
-  cache.lista = habitos;
-  if (!habitos.length) return empty("🌱", "Nenhum hábito ainda. Cadastre o primeiro.", `<button class="btn primary" data-act="novo">Novo hábito</button>`);
-  return `<div class="list">${habitos.map((h) => `
+  const todos = await query("SELECT * FROM habits ORDER BY id");
+  cache.lista = todos;
+  const ativos = todos.filter((h) => h.active), arquivados = todos.filter((h) => !h.active);
+  if (!todos.length) return vazio();
+  return `${ativos.length ? `<div class="list">${ativos.map((h) => `
     <button class="list-item" data-act="editar" data-id="${h.id}">
-      <span class="list-icon">${esc(h.emoji)}</span>
+      <span class="list-icon">${iconeHabito(h)}</span>
       <span class="list-main"><strong>${esc(h.name)}</strong><small>${esc([rotuloFreq(h), rotuloMeta(h), h.tag].filter(Boolean).join(" · "))}</small></span>
       <span class="muted" aria-hidden="true">›</span></button>`).join("")}</div>
-    <p class="hint">Toque num hábito para editar ou arquivar. Arquivar esconde o hábito e mantém o histórico.</p>`;
+    <p class="hint">Toque num hábito para editar ou arquivar.</p>` : vazio()}
+    ${arquivados.length ? `${sectionTitle("Arquivados")}<div class="list">${arquivados.map((h) => `
+      <div class="list-item"><span class="list-icon">${iconeHabito(h)}</span>
+        <span class="list-main"><strong>${esc(h.name)}</strong><small>O histórico está guardado</small></span>
+        <button class="btn small" data-act="restaurar" data-id="${h.id}">Restaurar</button></div>`).join("")}</div>` : ""}`;
+}
+
+function formNota(h, dia) {
+  openSheet({
+    title: `${h.name}, ${diaMes(dia)}`,
+    submit: "Salvar observação",
+    body: textarea({ name: "nota", label: "Observação", value: h.logs.get(dia)?.note || "", placeholder: "Como foi? Ex.: li 2 capítulos" }),
+    async onSubmit(d) {
+      await query(`INSERT INTO habit_logs(habit_id,logged_on,done,note) VALUES(?,?,0,?)
+        ON CONFLICT(habit_id,logged_on) DO UPDATE SET note=excluded.note`, [h.id, dia, d.nota.trim()]);
+      toast("Observação salva");
+    },
+  });
+}
+
+/** Week view: a day that already has a partial (or extra) amount is edited, never overwritten. */
+function formQuantidade(h, dia) {
+  openSheet({
+    title: `${h.name}, ${diaMes(dia)}`,
+    body: input({ name: "qtd", label: `Quanto você fez (${h.unit})`, value: fmtNum(h.logs.get(dia)?.amount || 0), inputmode: "decimal", autocomplete: "off",
+      hint: `A meta é ${fmtNum(h.target)} ${h.unit}.` }),
+    async onSubmit(d) {
+      const q = d.qtd.trim() ? parseValor(d.qtd) : 0;
+      if (!(q >= 0)) return "Digite um número.";
+      await registrar(h.id, dia, q >= h.target, q);
+      toast("Salvo");
+    },
+  });
 }
 
 async function formHabito(h = null) {
   const usadas = (await query("SELECT DISTINCT tag FROM habits WHERE tag<>''")).map((r) => r.tag);
   const tags = [...new Set([...TAGS_PADRAO, ...usadas])].sort();
-  const emojis = h && !EMOJIS.includes(h.emoji) ? [...EMOJIS, h.emoji] : EMOJIS;
-  const escolhido = h?.emoji || EMOJIS[0];
   openSheet({
     title: h ? "Editar hábito" : "Novo hábito",
     submit: h ? "Salvar alterações" : "Cadastrar hábito",
     body: `
       ${input({ name: "nome", label: "Nome do hábito", value: h?.name, placeholder: "Ex.: leitura, beber água, limpeza de pele", autofocus: !h })}
-      <div class="field"><span class="field-label">Emoji</span>
-        <div class="emoji-grid">${emojis.map((e) => `<label><input type="radio" name="emoji" value="${esc(e)}"${e === escolhido ? " checked" : ""}><span>${esc(e)}</span></label>`).join("")}</div>
-        <input name="emojiOutro" placeholder="ou cole outro emoji aqui" maxlength="8" autocomplete="off"></div>
+      ${seletorIcone(ICONES_HABITO, nomeIcone(h?.emoji, "check-circulo"))}
       ${comboInput({ name: "tag", label: "Etiqueta (opcional)", value: h?.tag, options: tags, placeholder: "Saúde, Fitness, Casa…", hint: "Para agrupar e filtrar. Escolha uma ou digite outra." })}
       ${row2(select({ name: "freq", label: "Frequência", options: FREQUENCIAS, value: h?.freq_type || "day" }),
              `<div class="vezes"${!h || h.freq_type === "day" ? " hidden" : ""}>${input({ name: "vezes", label: "Quantas vezes", type: "number", min: 1, max: 31, inputmode: "numeric", value: h?.freq_count || 3 })}</div>`)}
@@ -273,28 +296,27 @@ async function formHabito(h = null) {
       ${h ? `<div class="sheet-section"><button type="button" class="btn danger-ghost" data-sheet-act="arquivar">Arquivar hábito</button></div>` : ""}`,
     onReady(dlg) {
       dlg.querySelector("[name=freq]").addEventListener("change", (e) => { dlg.querySelector(".vezes").hidden = e.target.value === "day"; });
-      dlg.querySelector("[name=emojiOutro]").addEventListener("input", (e) => {
-        if (e.target.value.trim()) dlg.querySelectorAll("[name=emoji]").forEach((r) => (r.checked = false));
-      });
     },
     actions: {
       async arquivar() {
         if (!(await confirmar(`Arquivar "${h.name}"? O histórico dele é mantido.`, { ok: "Arquivar" }))) return "Nada mudou.";
-        await query("UPDATE habits SET active=0 WHERE id=?", [h.id]);
+        await query("UPDATE habits SET active=0,archived_on=? WHERE id=?", [today(), h.id]);
         toast("Hábito arquivado");
       },
     },
     async onSubmit(d) {
       const nome = d.nome.trim(), unidade = d.unidade.trim();
       const vezes = parseInt(d.vezes, 10) || 1;
-      const meta = Number(String(d.meta).replace(",", "."));
+      const meta = parseValor(d.meta);
       if (!nome) return "Digite o nome do hábito.";
+      const [igual] = await query("SELECT active FROM habits WHERE lower(name)=lower(?) AND id<>?", [nome, h?.id || 0]);
+      if (igual) return igual.active ? "Você já tem um hábito com esse nome." : "Há um hábito arquivado com esse nome. Restaure em Meus hábitos.";
       if (d.freq === "week" && vezes > 7) return "Por semana, o máximo é 7 vezes.";
       if (unidade && !(meta > 0)) return "A meta precisa ser maior que zero.";
-      const args = [nome, (d.emojiOutro || d.emoji || "✅").trim(), d.tag.trim(), d.freq, d.freq === "day" ? 1 : vezes, unidade ? meta : 1, unidade];
+      const args = [nome, d.icone || "check-circulo", d.tag.trim(), d.freq, d.freq === "day" ? 1 : vezes, unidade ? meta : 1, unidade];
       if (h) await query("UPDATE habits SET name=?,emoji=?,tag=?,freq_type=?,freq_count=?,target=?,unit=? WHERE id=?", [...args, h.id]);
       else await query("INSERT INTO habits(name,emoji,tag,freq_type,freq_count,target,unit,created_at) VALUES(?,?,?,?,?,?,?,?)", [...args, today()]);
-      toast(h ? "Hábito atualizado" : "Hábito criado 🌱");
+      toast(h ? "Hábito atualizado" : "Hábito criado");
     },
   });
 }
@@ -326,15 +348,16 @@ export default {
     },
     async alternar(el) {
       const h = cache.habits.find((x) => x.id === Number(el.dataset.id));
+      const feito = h.feitos.has(cache.dia);
       el.classList.toggle("on");
-      await registrar(h.id, cache.dia, !h.done, h.done ? 0 : 1);
+      await registrar(h.id, cache.dia, !feito, feito ? 0 : 1);
       await refresh();
     },
     passo(el) {
       const h = cache.habits.find((x) => x.id === Number(el.dataset.id));
       // 2 L -> 0,5 · 8 copos -> 1 · 1500 ml -> 100 · 10000 passos -> 1000
       const step = h.target < 5 ? 0.5 : h.target < 50 ? 1 : 10 ** (Math.floor(Math.log10(h.target)) - 1);
-      return salvarQuantidade(h, Number(h.amount || 0) + step * Number(el.dataset.step));
+      return salvarQuantidade(h, Number(h.logs.get(cache.dia)?.amount || 0) + step * Number(el.dataset.step));
     },
     semana(el) { state.semana = Math.min(0, state.semana + Number(el.dataset.step)); return refresh(); },
     tag(el) {
@@ -343,10 +366,26 @@ export default {
       return refresh();
     },
     async marcarDia(el) {
-      const h = cache.semana.habitos.find((x) => x.id === Number(el.dataset.id));
-      const feito = cache.semana.feitas.get(h.id)?.has(el.dataset.dia);
+      const h = cache.semana.find((x) => x.id === Number(el.dataset.id));
+      const dia = el.dataset.dia;
+      const feito = h.feitos.has(dia);
+      const qtd = Number(h.logs.get(dia)?.amount || 0);
+      if (h.unit && qtd && !(feito && qtd === h.target)) return formQuantidade(h, dia);
       el.classList.toggle("on");
-      await registrar(h.id, el.dataset.dia, !feito, feito ? 0 : h.unit ? h.target : 1);
+      await registrar(h.id, dia, !feito, feito ? 0 : h.unit ? h.target : 1);
+      await refresh();
+    },
+    anotar(el) {
+      const lista = location.hash.endsWith("/mes") ? cache.mes : cache.habits;
+      formNota(lista.find((h) => h.id === Number(el.dataset.id)), el.dataset.dia);
+    },
+    async restaurar(el) {
+      const h = cache.lista.find((x) => x.id === Number(el.dataset.id));
+      const ontem = addDays(today(), -1);
+      // O tempo em que ficou arquivado vira um intervalo que não conta contra você.
+      const pausas = h.archived_on && h.archived_on <= ontem ? [h.pauses, `${h.archived_on}..${ontem}`].filter(Boolean).join(",") : h.pauses;
+      await query("UPDATE habits SET active=1,archived_on='',pauses=? WHERE id=?", [pausas, h.id]);
+      toast("Hábito restaurado");
       await refresh();
     },
     mes(el) {
@@ -358,7 +397,7 @@ export default {
   changes: {
     quantidade(el) {
       const h = cache.habits.find((x) => x.id === Number(el.dataset.id));
-      const v = Number(el.value.replace(",", "."));
+      const v = el.value.trim() ? parseValor(el.value) : 0;
       if (Number.isNaN(v)) return toast("Digite um número.", "error");
       return salvarQuantidade(h, v);
     },

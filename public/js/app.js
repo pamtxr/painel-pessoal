@@ -7,8 +7,10 @@ import financas from "./telas/financas.js";
 import habitos from "./telas/habitos.js";
 import pesquisar from "./telas/pesquisar.js";
 import cadastros from "./telas/cadastros.js";
+import calendario from "./telas/calendario.js";
+import { icone } from "./icones.js";
 
-const TELAS = { inicio, financas, habitos, pesquisar, cadastros };
+const TELAS = { inicio, financas, habitos, calendario, pesquisar, cadastros };
 const view = document.getElementById("view");
 const titleEl = document.getElementById("title");
 const fab = document.getElementById("fab");
@@ -40,9 +42,11 @@ async function render({ keepScroll = false } = {}) {
     fab.hidden = !fabSpec;
     if (fabSpec) { fab.dataset.act = fabSpec.act; fab.setAttribute("aria-label", fabSpec.label); fab.title = fabSpec.label; }
     window.scrollTo(0, keepScroll ? scroll : 0);
+    const seg = view.querySelector(".seg"), ativa = seg?.querySelector(".active");
+    if (ativa) seg.scrollLeft = ativa.offsetLeft - (seg.clientWidth - ativa.offsetWidth) / 2;
   } catch (e) {
     if (e instanceof AuthError) return showLogin(e.message);
-    view.innerHTML = `<div class="empty"><div class="empty-icon">⚠️</div><p>${esc(e.message)}</p><button class="btn" onclick="location.reload()">Tentar de novo</button></div>`;
+    view.innerHTML = `<div class="empty">${icone("alerta")}<p>${esc(e.message)}</p><button class="btn" onclick="location.reload()">Tentar de novo</button></div>`;
   } finally {
     view.classList.remove("loading");
   }
@@ -66,6 +70,23 @@ async function handle(kind, e) {
 document.addEventListener("click", (e) => { if (!e.target.closest("dialog")) handle("act", e); });
 document.addEventListener("change", (e) => { if (!e.target.closest("dialog")) handle("change", e); });
 document.addEventListener("input", (e) => { if (e.target.matches("[data-input]") && current?.inputs) current.inputs[e.target.dataset.input]?.(e.target); });
+// Formulários de uma linha na própria tela (anotar rápido).
+document.addEventListener("submit", async (e) => {
+  const form = e.target.closest("form[data-submit]");
+  if (!form) return;
+  e.preventDefault();
+  const button = form.querySelector("[type=submit]");
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    await current?.submits?.[form.dataset.submit]?.(form);
+  } catch (err) {
+    if (err instanceof AuthError) showLogin(err.message);
+    else toast(err.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
 window.addEventListener("hashchange", () => render());
 
 document.getElementById("sair").addEventListener("click", async () => {
