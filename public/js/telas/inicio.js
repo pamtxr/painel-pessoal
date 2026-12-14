@@ -7,6 +7,8 @@ import { desafiosAtuais } from "../analise.js";
 import { cartaoDesafio } from "./fin_desafios.js";
 import { carregarHabitos, doDia, frasesDoMes } from "../habitos_calc.js";
 import { relembrar, salvarRapida } from "./pesquisar.js";
+import { prateleiraDe } from "../acervo.js";
+import { acoesMeta, carregarMetas, quadroFoco } from "./norte.js";
 import {
   acoesTarefa, caixa, carregarTarefas, feitasEm, ficaram, linhaTarefa, paraHoje, pendencias, previa, salvarCaixa, usarTarefas,
 } from "./meudia.js";
@@ -26,17 +28,19 @@ export default {
 
   async render() {
     const hoje = today();
-    const [fin, eventos, habitos, tarefas, [counts, antigas]] = await Promise.all([
+    const [fin, eventos, habitos, tarefas, metas, [counts, liberadas, antigas]] = await Promise.all([
       loadFinance(),
       carregarEventos(),
       carregarHabitos(),
       carregarTarefas(),
-      batch([["SELECT COUNT(*) AS pendentes FROM notes WHERE done=0"],
+      carregarMetas(),
+      batch([["SELECT kind FROM notes WHERE done=0"],
+        ["SELECT COUNT(*) AS n FROM wishes WHERE bought_on='' AND from_month=?", [hoje.slice(0, 7)]],
         ["SELECT e.note_id,e.written_on,e.text,n.title FROM note_entries e JOIN notes n ON n.id=e.note_id WHERE e.written_on<=? ORDER BY e.id", [addDays(hoje, -7)]]]),
     ]);
     usarEventos(eventos);
     usarTarefas(tarefas);
-    const c = counts[0];
+    const pendentes = counts.filter((n) => !prateleiraDe(n.kind)).length;
     const dia = doDia(habitos, hoje);
     const frases = frasesDoMes(habitos, hoje.slice(0, 7));
     const deHoje = ocorrencias(eventos, hoje, hoje);
@@ -50,6 +54,7 @@ export default {
       ficaram(tarefas).length && `${ficaram(tarefas).length} de antes`,
       `${pendencias(tarefas).length} pendência${pendencias(tarefas).length === 1 ? "" : "s"}`,
       feitas && `${feitas} feita${feitas > 1 ? "s" : ""} hoje`,
+      liberadas[0].n && `${liberadas[0].n} compra${liberadas[0].n > 1 ? "s" : ""} para ver este mês`,
     ].filter(Boolean).join(" · ");
     const semana = new Date().toLocaleDateString("pt-BR", { weekday: "long" });
 
@@ -66,10 +71,12 @@ export default {
         </section>
 
         <section class="tile wide">
-          <div class="spread"><span class="tile-label">Meu dia</span><a href="#/meudia" class="btn small ghost">Ver tudo</a></div>
+          <div class="spread"><span class="tile-label">Maré</span><a href="#/meudia" class="btn small ghost">Ver tudo</a></div>
           ${agenda.length ? `<div class="plain-list">${agenda.slice(0, 3).map((t) => linhaTarefa(t)).join("")}</div>` : ""}
           <span class="tile-sub">${resumo}</span>
         </section>
+
+        ${quadroFoco(metas)}
 
         <a class="tile" href="#/habitos">
           <span class="tile-label">Hábitos de hoje</span>
@@ -78,8 +85,8 @@ export default {
 
         <a class="tile" href="#/pesquisar">
           <span class="tile-label">Para pesquisar</span>
-          <strong class="tile-big">${c.pendentes}</strong>
-          <span class="tile-sub">${c.pendentes === 1 ? "item esperando" : "itens esperando"}</span>
+          <strong class="tile-big">${pendentes}</strong>
+          <span class="tile-sub">${pendentes === 1 ? "item esperando" : "itens esperando"}</span>
         </a>
 
         ${frases.length ? `<a class="tile wide resumo-habitos" href="#/habitos/mes"><span class="tile-label">Seu mês em hábitos</span><span>${esc(frases.join(" "))}</span></a>` : ""}
@@ -111,5 +118,5 @@ export default {
     },
   },
 
-  actions: { ...acoesEvento, ...acoesTarefa, novoEvento: () => formEvento() },
+  actions: { ...acoesEvento, ...acoesTarefa, ...acoesMeta, novoEvento: () => formEvento() },
 };

@@ -7,11 +7,14 @@ import meudia from "./telas/meudia.js";
 import financas from "./telas/financas.js";
 import habitos from "./telas/habitos.js";
 import pesquisar from "./telas/pesquisar.js";
+import estante from "./telas/estante.js";
+import norte from "./telas/norte.js";
+import axe from "./telas/axe.js";
 import cadastros from "./telas/cadastros.js";
 import calendario from "./telas/calendario.js";
 import { icone } from "./icones.js";
 
-const TELAS = { inicio, meudia, financas, habitos, calendario, pesquisar, cadastros };
+const TELAS = { inicio, meudia, estante, norte, axe, financas, habitos, calendario, pesquisar, cadastros };
 const view = document.getElementById("view");
 const titleEl = document.getElementById("title");
 const fab = document.getElementById("fab");
@@ -28,9 +31,12 @@ async function render({ keepScroll = false } = {}) {
   const { name, sub } = route();
   const tela = TELAS[name];
   current = tela;
-  document.querySelectorAll(".tabbar a").forEach((a) => a.classList.toggle("active", a.dataset.tela === name));
+  // Estante, Curiosidades e Axé são os lados do Acervo.
+  const area = ["estante", "pesquisar", "axe"].includes(name) ? "acervo" : name;
+  document.querySelectorAll(".tabbar a").forEach((a) => a.classList.toggle("active", a.dataset.tela === area));
   document.getElementById("config").classList.toggle("active", name === "cadastros");
-  document.querySelectorAll(".tabbar a").forEach((a) => (a.dataset.tela === name ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
+  document.getElementById("agenda").classList.toggle("active", name === "calendario");
+  document.querySelectorAll(".tabbar a").forEach((a) => (a.dataset.tela === area ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
   titleEl.textContent = tela.title;
   document.title = `${tela.title} · Meu painel`;
   const scroll = window.scrollY;

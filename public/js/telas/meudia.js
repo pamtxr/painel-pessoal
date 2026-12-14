@@ -1,8 +1,9 @@
-// Meu dia: tarefas sem prazo, o que foi planejado e o que já foi feito.
+// Maré: tarefas sem prazo, o que foi planejado, a lista de compras e o que já foi feito.
 import { batch, query } from "../api.js";
 import { emojiDe, opcoesAtivas } from "../db.js";
 import { addDays, addMonths, dataBR, daysInMonth, MESES, monthOf, today, weekday, ymd } from "../datas.js";
 import { icone } from "../icones.js";
+import { acoesCompras, adicionarCompra, telaCompras } from "./compras.js";
 import { app, confirmar, empty, esc, input, openSheet, sectionTitle, segTabs, select, textarea, toast } from "../ui.js";
 
 const DIAS_NOME = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"];
@@ -349,15 +350,16 @@ export const acoesTarefa = {
 export const usarTarefas = (lista) => { tarefas = lista; };
 
 export default {
-  title: "Meu dia",
+  title: "Maré",
 
   async render(sub) {
     tarefas = await carregarTarefas();
-    const nova = ["pendencias", "feito"].includes(sub) ? sub : "hoje";
+    const nova = ["pendencias", "compras", "feito"].includes(sub) ? sub : "hoje";
     if (nova !== aba) { state.busca = ""; state.categorias.clear(); }
     aba = nova;
     const n = pendencias(tarefas).length;
-    const abas = [["hoje", "Hoje"], ["pendencias", n ? `Pendências (${n})` : "Pendências"], ["feito", "Feito"]];
+    const abas = [["hoje", "Hoje"], ["pendencias", n ? `Pendências (${n})` : "Pendências"], ["compras", "Compras"], ["feito", "Feito"]];
+    if (aba === "compras") return { html: segTabs("meudia", abas, aba) + (await telaCompras()), fab: { label: "Nova compra", act: "novaCompra" } };
     const corpo = aba === "hoje" ? telaHoje()
       : `${filtros(aba === "feito" ? tarefas.filter((t) => t.done_at) : pendencias(tarefas))}
          <div id="tarefas">${aba === "feito" ? corpoFeito() : corpoPendencias()}</div>`;
@@ -373,10 +375,12 @@ export default {
     async caixa(form, botao) {
       if (await salvarCaixa(form, botao)) await app.refresh();
     },
+    compra: adicionarCompra,
   },
 
   actions: {
     ...acoesTarefa,
+    ...acoesCompras,
     novaTarefa: () => formTarefa(),
     trazer: (el) => tocar("UPDATE tasks SET planned_on=? WHERE id=?", [today(), Number(el.dataset.id)], "Trazida para hoje"),
     soltar: (el) => tocar("UPDATE tasks SET planned_on='' WHERE id=?", [Number(el.dataset.id)], "Voltou para as pendências"),

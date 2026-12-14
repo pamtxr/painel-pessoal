@@ -7,7 +7,7 @@ import { app, badge, confirmar, empty, esc, input, openSheet, segTabs, toast } f
 const LISTAS = {
   pesquisa: {
     list: "note_kind", aba: "Pesquisa", novo: "Novo tipo", nome: "tipo", iconePadrao: "marcador",
-    ajuda: "Aparecem em Quero pesquisar: livro, filme, curso, restaurante…",
+    ajuda: "Tipos do Acervo. Os com ícone de livro, filme, TV ou música vão para a Estante; os outros, para Curiosidades.",
     exemplo: "Ex.: Curso, Restaurante, Viagem",
     // [tabela, coluna] onde o nome fica gravado; renomear atualiza tudo.
     usos: [["notes", "kind"]],
@@ -26,7 +26,7 @@ const LISTAS = {
   },
   tarefas: {
     list: "task_category", aba: "Tarefas", novo: "Nova categoria", nome: "categoria", iconePadrao: "marcador",
-    ajuda: "Categorias das tarefas do Meu dia.",
+    ajuda: "Categorias das tarefas da Maré.",
     exemplo: "Ex.: Carro, Pets",
     usos: [["tasks", "category"]],
   },

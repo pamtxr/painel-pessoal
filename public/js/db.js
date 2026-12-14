@@ -33,6 +33,30 @@ export const emojiDe = (list, label, padrao = "marcador") => opcoes(list).find((
 export const categorias = () => opcoesAtivas("expense_category");
 
 const TABLES = [
+  // Faculdade: status = pendente | cursando | concluida; aulas dentro de cada matéria
+  `CREATE TABLE IF NOT EXISTS subjects (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pendente',
+    done_on TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS lessons (id INTEGER PRIMARY KEY AUTOINCREMENT, subject_id INTEGER NOT NULL, title TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0, done_on TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  // metas: measure = check | count | money | livros | filmes | series; status = ativa | feita | solta
+  `CREATE TABLE IF NOT EXISTS metas (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, year INTEGER NOT NULL, measure TEXT NOT NULL DEFAULT 'check',
+    target REAL NOT NULL DEFAULT 0, current INTEGER NOT NULL DEFAULT 0, box_id INTEGER, deadline TEXT NOT NULL DEFAULT '', focus INTEGER NOT NULL DEFAULT 0,
+    why TEXT NOT NULL DEFAULT '', next_step TEXT NOT NULL DEFAULT '', plan TEXT NOT NULL DEFAULT '', task_id INTEGER, status TEXT NOT NULL DEFAULT 'ativa',
+    done_on TEXT NOT NULL DEFAULT '', reviewed_month TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS reviews (year INTEGER PRIMARY KEY, answers TEXT NOT NULL)`,
+  // Axé: section = ficha | oracao | estudo; separado do resto do Acervo
+  `CREATE TABLE IF NOT EXISTS axe (id INTEGER PRIMARY KEY AUTOINCREMENT, section TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '',
+    greeting TEXT NOT NULL DEFAULT '', colors TEXT NOT NULL DEFAULT '', day TEXT NOT NULL DEFAULT '', element TEXT NOT NULL DEFAULT '',
+    herbs TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', ficha_id INTEGER,
+    favorite INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS axe_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, written_on TEXT NOT NULL, text TEXT NOT NULL)`,
+  // lista de compras: from_month é o mês a partir do qual olhar ('' = já), box_id a caixinha para juntar
+  `CREATE TABLE IF NOT EXISTS wishes (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, price REAL NOT NULL DEFAULT 0,
+    link TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', from_month TEXT NOT NULL DEFAULT '', box_id INTEGER,
+    bought_on TEXT NOT NULL DEFAULT '', paid REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`,
+  // meta do ano por prateleira da Estante (kind é o ícone: livro, filme, tv)
+  `CREATE TABLE IF NOT EXISTS goals (kind TEXT NOT NULL, year INTEGER NOT NULL, target INTEGER NOT NULL, PRIMARY KEY(kind, year))`,
   // Tarefa e atividade são a mesma coisa: uma atividade nasce feita (spontaneous=1).
   `CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
     category TEXT NOT NULL DEFAULT '', important INTEGER NOT NULL DEFAULT 0, planned_on TEXT NOT NULL DEFAULT '',
@@ -79,6 +103,8 @@ const TABLES = [
 
 // Colunas que versões antigas do banco podem não ter.
 const COLUMNS = {
+  // prova ou trabalho ligado a uma matéria
+  events: [["subject_id", "INTEGER"]],
   expenses: [["wallet_id", "INTEGER REFERENCES wallets(id)"], ["card_id", "INTEGER REFERENCES credit_cards(id)"],
     ["installments", "INTEGER NOT NULL DEFAULT 1"], ["subscription_id", "INTEGER REFERENCES subscriptions(id)"]],
   habits: [["emoji", "TEXT NOT NULL DEFAULT '✅'"], ["freq_type", "TEXT NOT NULL DEFAULT 'day'"], ["freq_count", "INTEGER NOT NULL DEFAULT 1"],
@@ -96,7 +122,9 @@ const COLUMNS = {
   incomes: [["challenge_id", "INTEGER"], ["challenge_month", "TEXT NOT NULL DEFAULT ''"]],
   notes: [["kind", "TEXT NOT NULL DEFAULT 'Pesquisa'"], ["who", "TEXT NOT NULL DEFAULT ''"], ["observation", "TEXT NOT NULL DEFAULT ''"],
     ["rating", "INTEGER"], ["done_on", "TEXT NOT NULL DEFAULT ''"],
-    ["started", "INTEGER NOT NULL DEFAULT 0"], ["parent_id", "INTEGER"]],
+    ["started", "INTEGER NOT NULL DEFAULT 0"], ["parent_id", "INTEGER"],
+    ["page", "INTEGER NOT NULL DEFAULT 0"], ["pages", "INTEGER NOT NULL DEFAULT 0"], ["finish_by", "TEXT NOT NULL DEFAULT ''"],
+    ["season", "INTEGER NOT NULL DEFAULT 0"], ["episode", "INTEGER NOT NULL DEFAULT 0"]],
 };
 
 // Duas telas abertas ao mesmo tempo podem tentar criar a mesma coluna; a segunda tentativa já a encontra.

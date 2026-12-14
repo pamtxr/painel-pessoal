@@ -338,6 +338,31 @@ a.voltar { text-decoration: none; }
 .tarefa .list-main strong { white-space: normal; }
 .ficou-acoes { display: flex; gap: 6px; padding: 0 14px 12px 58px; }
 
+.lados { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 4px; border: 1px solid var(--border); border-radius: 999px; }
+.lados a { text-align: center; padding: 7px 0; border-radius: 999px; font-size: .9rem; font-weight: 500; color: var(--muted); text-decoration: none; }
+.lados a.on { background: var(--accent); color: var(--accent-ink); }
+.sem-meta { display: flex; justify-content: flex-end; margin-bottom: -6px; }
+.titulo-item { display: flex; flex-direction: column; color: inherit; text-decoration: none; }
+
+.compra-rapida input.preco { flex: 0 0 84px; width: 84px; padding-left: 14px; }
+.compra-rapida .btn { padding: 0 14px; }
+.compra + .guardado { display: block; padding: 0 16px 10px; color: inherit; text-decoration: none; }
+.compra-acoes { padding-left: 16px; padding-right: 8px; flex-wrap: wrap; gap: 4px; }
+.compra-acoes .btn { padding-left: 10px; padding-right: 10px; }
+.compra-acoes, .compra + .guardado { border: 0; }
+
+.pilha { display: flex; flex-direction: column; gap: 14px; }
+.passo { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.revisar { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.foco-inicio { padding: 4px 0; }
+.ficha { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; font-size: .92rem; }
+.ficha dt { color: var(--muted); }
+.ficha dd { margin: 0; overflow-wrap: anywhere; }
+.leitura { font-size: 1.05rem; line-height: 1.7; }
+.icon-btn.on svg { fill: currentColor; color: var(--areia); }
+@media (max-width: 899px) { .tabbar a.so-grande { display: none; } }
+@media (min-width: 900px) { .so-pequeno { display: none; } }
+
 /* ---------- Folha (dialog) ---------- */
 dialog.sheet { border: 0; padding: 0; margin: auto auto 0; width: 100%; max-width: 540px; max-height: 92dvh; border-radius: 26px 26px 0 0; background: var(--surface); color: var(--text); animation: up .22s cubic-bezier(.2, .8, .3, 1); }
 dialog.sheet::backdrop { background: rgba(20, 21, 17, .5); animation: fade .2s; }

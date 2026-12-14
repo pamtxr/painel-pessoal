@@ -1,5 +1,6 @@
 // Pesquisar: anotar na hora, pesquisar depois e guardar o que aprendeu.
 import { batch, query } from "../api.js";
+import { formProgresso, lados, PRATELEIRAS, prateleiraDe, temProgresso, textoProgresso, tipoCuriosidade } from "../acervo.js";
 import { emojiDe, opcoesAtivas } from "../db.js";
 import { dataBR, diaMes, nomeMes, today } from "../datas.js";
 import { icone } from "../icones.js";
@@ -16,6 +17,7 @@ const situacao = (n) => (n.done ? "historico" : n.started ? "andamento" : "pende
 const temasDe = (n) => String(n.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
 const semAcento = (s) => String(s).normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
 const porId = (id) => notas.find((n) => n.id === Number(id));
+const curiosidades = () => notas.filter((n) => !prateleiraDe(n.kind));
 const anotacoesDe = (id) => anotacoes.filter((a) => a.note_id === id);
 
 function linkSeguro(url) {
@@ -41,7 +43,7 @@ export const capturaRapida = () => `<form class="quick" data-submit="rapida">
 export async function salvarRapida(form, origem = null) {
   const titulo = form.elements.titulo.value.trim();
   if (!titulo) return false;
-  const tipo = opcoesAtivas("note_kind")[0] || "Pesquisa";
+  const tipo = tipoCuriosidade();
   await query("INSERT INTO notes(kind,title,tags,parent_id,created_at) VALUES(?,?,?,?,?)", [tipo, titulo, origem?.tags || "", origem?.id || null, today()]);
   form.reset();
   toast(origem ? "Anotado em Para ver" : "Anotado");
@@ -63,7 +65,7 @@ const estrelas = (value) => `<div class="field"><span class="field-label">Sua no
   </div></div>`;
 
 function formNota(n = null) {
-  const tipos = [...new Set([...opcoesAtivas("note_kind"), ...(n ? [n.kind] : [])])];
+  const tipos = [...new Set([...(n ? [n.kind] : [tipoCuriosidade()]), ...opcoesAtivas("note_kind")])];
   openSheet({
     title: n ? "Editar" : "Adicionar",
     submit: n ? "Salvar alterações" : "Salvar",
@@ -107,13 +109,13 @@ function formConcluir(n) {
     title: `Concluir: ${n.title}`,
     submit: "Concluir",
     body: `
-      ${textarea({ name: "texto", label: "Como você explicaria isso a um amigo? (opcional)", autofocus: true })}
+      ${textarea({ name: "texto", label: prateleiraDe(n.kind) ? "O que você achou? (opcional)" : "Como você explicaria isso a um amigo? (opcional)", autofocus: true })}
       ${estrelas(n.rating)}
       ${input({ name: "dia", label: "Data", type: "date", value: today() })}`,
     async onSubmit(d) {
       const dia = d.dia || today(), texto = d.texto.trim();
       await batch([
-        ["UPDATE notes SET done=1,done_on=?,rating=? WHERE id=?", [dia, d.nota ? Number(d.nota) : null, n.id]],
+        ["UPDATE notes SET done=1,done_on=?,rating=?,page=CASE WHEN pages>0 THEN pages ELSE page END WHERE id=?", [dia, d.nota ? Number(d.nota) : null, n.id]],
         ...(texto ? [["INSERT INTO note_entries(note_id,written_on,text) VALUES(?,?,?)", [n.id, dia, texto]]] : []),
       ]);
       toast("Concluído");
@@ -177,7 +179,7 @@ function listaHtml() {
         <span class="muted small">${esc(porId(a.note_id).title)}, ${diaMes(a.written_on)}</span></a>`).join("")}</div>`).join("");
   }
 
-  const itens = notas.filter((n) => situacao(n) === aba && (!state.tipos.size || state.tipos.has(n.kind)) && (!busca || textoDe(n).includes(busca)));
+  const itens = curiosidades().filter((n) => situacao(n) === aba && (!state.tipos.size || state.tipos.has(n.kind)) && (!busca || textoDe(n).includes(busca)));
   if (aba === "historico") itens.sort((a, b) => (b.done_on || b.created_at).localeCompare(a.done_on || a.created_at) || b.id - a.id);
   if (!itens.length) {
     if (busca || state.tipos.size) return empty("busca", "Nada encontrado com esse filtro.");
@@ -189,9 +191,9 @@ function listaHtml() {
 }
 
 function telaLista() {
-  const conta = (k) => notas.filter((n) => situacao(n) === k).length;
+  const conta = (k) => curiosidades().filter((n) => situacao(n) === k).length;
   const rotulo = (k) => ((k !== "pendentes" && k !== "andamento") || !conta(k) ? ABAS[k] : `${ABAS[k]} (${conta(k)})`);
-  const daAba = notas.filter((n) => situacao(n) === aba);
+  const daAba = curiosidades().filter((n) => situacao(n) === aba);
   const tipos = [...new Set(daAba.map((n) => n.kind))];
   const temas = [...new Set(anotacoes.flatMap((a) => temasDe(porId(a.note_id) || {})))].sort();
   const marcados = aba === "caderno" ? state.temas : state.tipos;
@@ -199,7 +201,7 @@ function telaLista() {
   for (const v of marcados) if (!validos.includes(v) || validos.length < 2) marcados.delete(v);
   const temItens = aba === "caderno" ? anotacoes.length : daAba.length;
 
-  return `${segTabs("pesquisar", Object.keys(ABAS).map((k) => [k, rotulo(k)]), aba)}
+  return `${lados("pesquisar")}${segTabs("pesquisar", Object.keys(ABAS).map((k) => [k, rotulo(k)]), aba)}
     ${aba === "pendentes" ? capturaRapida() : ""}
     ${temItens > 5 || state.busca ? `<label class="search">${icone("busca")}
       <input type="search" data-input="busca" value="${esc(state.busca)}" placeholder="Buscar" aria-label="Buscar"></label>` : ""}
@@ -214,8 +216,12 @@ function telaItem(n) {
   const ligacao = (x, rotulo) => `<a class="list-item" href="#/pesquisar/item-${x.id}"><span class="list-icon">${icone(iconeDoTipo(x.kind))}</span>
     <span class="list-main"><strong>${esc(x.title)}</strong><small>${rotulo}</small></span><span class="muted" aria-hidden="true">›</span></a>`;
 
+  const k = prateleiraDe(n.kind);
+  const volta = k ? [`#/estante/${k}`, PRATELEIRAS[k].aba] : [`#/pesquisar/${situacao(n)}`, ABAS[situacao(n)]];
+  const progresso = textoProgresso(n);
+
   return `
-    <a class="btn small ghost voltar" href="#/pesquisar/${situacao(n)}">${icone("esquerda")}${ABAS[situacao(n)]}</a>
+    <a class="btn small ghost voltar" href="${volta[0]}">${icone("esquerda")}${volta[1]}</a>
     <div class="card stack">
       <div class="card-head"><div class="note-title">${esc(n.title)}</div>
         <button class="icon-btn" data-act="editar" data-id="${n.id}" aria-label="Editar">${icone("editar")}</button></div>
@@ -223,13 +229,15 @@ function telaItem(n) {
       ${n.who ? `<span class="muted small">por ${esc(n.who)}</span>` : ""}
       ${n.url ? `<a href="${esc(linkSeguro(n.url))}" target="_blank" rel="noopener noreferrer" class="small inline-link">${icone("link")}Abrir link</a>` : ""}
       ${n.body ? `<div class="note-body">${esc(n.body)}</div>` : ""}
+      ${progresso ? `<span class="small">${esc(progresso)}</span>` : ""}
+      ${temProgresso(n) && !n.done ? `<div><button class="btn small ghost" data-act="progresso" data-id="${n.id}">${k === "series" ? "Onde parei" : "Atualizar página"}</button></div>` : ""}
       <span class="muted small">Anotado em ${dataBR(n.created_at)}${n.done ? `, concluído em ${dataBR(n.done_on || n.created_at)}` : ""}
         ${n.done && n.rating ? `<span class="rating" aria-label="${n.rating} de 5">${icone("estrela").repeat(n.rating)}</span>` : ""}</span>
       <div class="row-gap">
         ${n.done ? `<button class="btn small" data-act="reabrir" data-id="${n.id}">${icone("voltar")}Reabrir</button>`
-          : `${n.started ? `<button class="btn small ghost" data-act="parar" data-id="${n.id}">Voltar para a fila</button>`
+          : `${k === "musica" ? "" : n.started ? `<button class="btn small ghost" data-act="parar" data-id="${n.id}">Voltar para a fila</button>`
                          : `<button class="btn small" data-act="comecar" data-id="${n.id}">${icone("tocar")}Começar</button>`}
-             <button class="btn small primary" data-act="concluir" data-id="${n.id}">${icone("check")}Concluir</button>`}
+             <button class="btn small primary" data-act="concluir" data-id="${n.id}">${icone("check")}${k === "musica" ? "Já ouvi" : "Concluir"}</button>`}
       </div>
     </div>
     ${sectionTitle("Anotações")}
@@ -260,7 +268,7 @@ async function mudar(sql, el, aviso) {
 }
 
 export default {
-  title: "Pesquisar",
+  title: "Acervo",
 
   async render(sub) {
     await carregar();
@@ -298,6 +306,7 @@ export default {
   actions: {
     novo: () => formNota(),
     editar: (el) => formNota(porId(el.dataset.id)),
+    progresso: (el) => formProgresso(porId(el.dataset.id)),
     concluir: (el) => formConcluir(porId(el.dataset.id)),
     editarAnotacao: (el) => formAnotacao(anotacoes.find((a) => a.id === Number(el.dataset.id))),
     tipo: (el) => alternar(state.tipos, el),
