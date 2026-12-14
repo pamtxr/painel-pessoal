@@ -1,4 +1,5 @@
-.streamlit/secrets.toml
+streamlit_antigo/.streamlit/secrets.toml
 *.db
 __pycache__/
 .venv/
+.netlify/
